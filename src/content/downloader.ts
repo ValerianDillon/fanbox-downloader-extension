@@ -197,7 +197,11 @@ type MediaJob = {
   readonly kind: 'cover' | 'file';
 };
 
-/** {@link createConcurrentFetchFile} の戻り値。共有層には `fetchFile` として渡す。 */
+/**
+ * {@link createConcurrentFetchFile} の戻り値。共有層には `fetchFile` として渡す。
+ * 呼び出し側は前の呼び出しの結果を待ってから次を呼ぶ (共有層の `downloadZip` はそうしている)。
+ * 呼び出しが重なると、後の呼び出しの引き渡しで窓の起点が先へ進み、並列数を超えて取得を始めうる。
+ */
 export type ConcurrentFetchFile = NonNullable<FetchFile> & {
   /** 共有層へ引き渡し済みの位置に残っているスロットの数。常に 0 で、引き渡した結果を保持していないことの検証に使う */
   readonly retainedHandedOverCount: () => number;
@@ -209,7 +213,7 @@ export type ConcurrentFetchFile = NonNullable<FetchFile> & {
  * 取得を始めてから共有層へ引き渡すまでのジョブを並列数以下に保ち、引き渡したジョブの結果は手放す。
  * 進行中の取得数だけで次を始めると、書き込みが取得より遅いときに取得済みの Blob が溜まり続ける。
  * 引き渡した結果を持ち続けると、取得したメディアの合計サイズぶんの Blob が ZIP 実行の終わりまで残る。
- * Chrome が Blob に使える領域 (64 ビットのデスクトップでメモリ 2 GiB とディスクの一時領域) を使い切ると、
+ * Chrome が Blob に使える領域 (64 ビットのデスクトップでメモリは基本値 2 GiB、ほかにディスクの一時領域) を使い切ると、
  * 以後に作る Blob が壊れ、その読み出しが `NotReadableError` で失敗しうる。
  */
 export function createConcurrentFetchFile(

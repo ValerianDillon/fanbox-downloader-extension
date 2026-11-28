@@ -674,6 +674,7 @@ describe('メディアの並列取得', () => {
     const controller = new AbortController();
     const fetch = createConcurrentFetchFile(downloadObject, directFetch, 2, controller.signal);
     // ZIP writer の準備が済む前 (最初の呼び出しの前) には取得を始めない
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(started).toEqual([]);
 
     const coverResult = fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
@@ -733,6 +734,8 @@ describe('メディアの並列取得', () => {
     const coverResult = fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
     rejectA(failure);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // a の失敗では窓は進まない (cover を引き渡すまで b を始めない)
+    expect(started).toEqual(['https://example.test/cover', 'https://example.test/a']);
     const coverBlob = new Blob(['cover']);
     resolveCover(coverBlob);
     expect(await coverResult).toBe(coverBlob);
@@ -810,20 +813,29 @@ describe('メディアの並列取得', () => {
     expect(started).toEqual(['https://example.test/cover']);
   });
 
-  test('共有層から来た取得順が計画と違えば ZIP を作らず例外にする', async () => {
+  test.each([
+    ['URL', 'https://example.test/other', '001.jpg', 'cover'],
+    ['名前', 'https://example.test/cover', 'other.jpg', 'cover'],
+    ['種別', 'https://example.test/cover', '001.jpg', 'file'],
+  ] as const)('共有層から来た取得順が計画と %s だけ違っても ZIP を作らず例外にする', async (_, url, name, kind) => {
     const fetch = createConcurrentFetchFile(downloadObject, async () => new Blob(), 2, new AbortController().signal);
 
-    await expect(fetch('https://example.test/a', '002.png', { kind: 'file' })).rejects.toThrow(
-      'メディア取得順が ZIP の書き込み計画と一致しません',
-    );
+    await expect(fetch(url, name, { kind })).rejects.toThrow('メディア取得順が ZIP の書き込み計画と一致しません');
   });
 
   test('同時数は上限の 4 に丸める', async () => {
+    // 丸めを外したときに 4 件より多く始まるよう、ジョブを 5 件にする
+    const fiveJobs = {
+      posts: [
+        ...(downloadObject.posts as unknown[]),
+        { files: [{ url: 'https://example.test/d', encodedName: '002.zip' }] },
+      ],
+    } as unknown as DownloadJsonObj;
     const pending: Array<() => void> = [];
     let active = 0;
     let maxActive = 0;
     const fetch = createConcurrentFetchFile(
-      downloadObject,
+      fiveJobs,
       async () => {
         active++;
         maxActive = Math.max(maxActive, active);
