@@ -673,6 +673,8 @@ describe('メディアの並列取得', () => {
     };
     const controller = new AbortController();
     const fetch = createConcurrentFetchFile(downloadObject, directFetch, 2, controller.signal);
+    // ZIP writer の準備が済む前 (最初の呼び出しの前) には取得を始めない
+    expect(started).toEqual([]);
 
     const coverResult = fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
     expect(started).toEqual(['https://example.test/cover', 'https://example.test/a']);
@@ -688,7 +690,7 @@ describe('メディアの並列取得', () => {
     resolvers.get('https://example.test/cover')?.(coverBlob);
     expect(await coverResult).toBe(coverBlob);
     expect(started).toEqual(['https://example.test/cover', 'https://example.test/a', 'https://example.test/b']);
-    expect(fetch.heldJobCount()).toBe(2);
+    expect(fetch.retainedHandedOverCount()).toBe(0);
 
     const aResult = await fetch('https://example.test/a', '002.png', { kind: 'file' });
     if (aResult === null) throw new Error('a の取得結果が null');
@@ -708,47 +710,104 @@ describe('メディアの並列取得', () => {
     expect(await bResult.text()).toBe('b');
     expect(await cResult.text()).toBe('c');
     // 引き渡した結果を持ち続けると、取得したメディアの合計ぶんの Blob が ZIP 実行の終わりまで残る
-    expect(fetch.heldJobCount()).toBe(0);
+    expect(fetch.retainedHandedOverCount()).toBe(0);
   });
 
-  test('取得エラーは呼び出し順で元の例外として投げ、そのジョブも引き渡し済みにする', async () => {
+  test('後のジョブが先に失敗しても、その順番まで待って元の例外を投げ、窓を進める', async () => {
     const failure = new Error('取得失敗');
+    const started: string[] = [];
+    let resolveCover: (blob: Blob) => void = () => {};
+    let rejectA: (error: unknown) => void = () => {};
     const fetch = createConcurrentFetchFile(
       downloadObject,
-      async (url) => {
-        if (url === 'https://example.test/cover') throw failure;
-        return new Blob([url]);
+      (url) => {
+        started.push(url);
+        if (url === 'https://example.test/cover') return new Promise<Blob>((resolve) => (resolveCover = resolve));
+        if (url === 'https://example.test/a') return new Promise<Blob>((_, reject) => (rejectA = reject));
+        return Promise.resolve(new Blob([url]));
       },
       2,
       new AbortController().signal,
     );
 
-    await expect(fetch('https://example.test/cover', '001.jpg', { kind: 'cover' })).rejects.toBe(failure);
-    // 保持しているのは a と、cover の引き渡しで始めた b だけ
-    expect(fetch.heldJobCount()).toBe(2);
-    const aResult = await fetch('https://example.test/a', '002.png', { kind: 'file' });
-    expect(await aResult?.text()).toBe('https://example.test/a');
+    const coverResult = fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
+    rejectA(failure);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const coverBlob = new Blob(['cover']);
+    resolveCover(coverBlob);
+    expect(await coverResult).toBe(coverBlob);
+
+    await expect(fetch('https://example.test/a', '002.png', { kind: 'file' })).rejects.toBe(failure);
+    // 失敗したジョブの引き渡しでも窓が進み、c が始まる
+    expect(started).toEqual([
+      'https://example.test/cover',
+      'https://example.test/a',
+      'https://example.test/b',
+      'https://example.test/c',
+    ]);
+    expect(fetch.retainedHandedOverCount()).toBe(0);
   });
 
-  test('中断すると未開始のジョブを取得せずに null で返す', async () => {
+  test('取得関数の同期的な throw は、そのジョブの失敗として呼び出し順で投げる', async () => {
+    const failure = new Error('同期的な失敗');
+    const fetch = createConcurrentFetchFile(
+      downloadObject,
+      (url) => {
+        if (url === 'https://example.test/a') throw failure;
+        return Promise.resolve(new Blob([url]));
+      },
+      1,
+      new AbortController().signal,
+    );
+
+    // cover の引き渡しで a を始めたときの throw が、cover の結果に漏れない
+    const coverResult = await fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
+    expect(await coverResult?.text()).toBe('https://example.test/cover');
+    await expect(fetch('https://example.test/a', '002.png', { kind: 'file' })).rejects.toBe(failure);
+  });
+
+  test('取得中に中断すると、取得中の結果は返し、未開始のジョブは取得せずに null で返す', async () => {
     const started: string[] = [];
+    let resolveCover: (blob: Blob) => void = () => {};
     const controller = new AbortController();
     const fetch = createConcurrentFetchFile(
       downloadObject,
-      async (url) => {
+      (url) => {
         started.push(url);
-        return new Blob([url]);
+        if (url === 'https://example.test/cover') return new Promise<Blob>((resolve) => (resolveCover = resolve));
+        return Promise.resolve(new Blob([url]));
       },
       1,
       controller.signal,
     );
 
+    const coverResult = fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
+    controller.abort();
+    const coverBlob = new Blob(['cover']);
+    resolveCover(coverBlob);
+    expect(await coverResult).toBe(coverBlob);
+    expect(await fetch('https://example.test/a', '002.png', { kind: 'file' })).toBeNull();
+    expect(started).toEqual(['https://example.test/cover']);
+  });
+
+  test('取得関数の中で中断されたら、窓に空きがあっても次の取得関数を呼ばない', async () => {
+    const started: string[] = [];
+    const controller = new AbortController();
+    const fetch = createConcurrentFetchFile(
+      downloadObject,
+      (url) => {
+        started.push(url);
+        controller.abort();
+        return Promise.resolve(new Blob([url]));
+      },
+      2,
+      controller.signal,
+    );
+
     const coverResult = await fetch('https://example.test/cover', '001.jpg', { kind: 'cover' });
     expect(await coverResult?.text()).toBe('https://example.test/cover');
-    controller.abort();
-    expect(await fetch('https://example.test/a', '002.png', { kind: 'file' })).not.toBeNull();
-    expect(await fetch('https://example.test/b', '003.png', { kind: 'file' })).toBeNull();
-    expect(started).toEqual(['https://example.test/cover', 'https://example.test/a']);
+    expect(await fetch('https://example.test/a', '002.png', { kind: 'file' })).toBeNull();
+    expect(started).toEqual(['https://example.test/cover']);
   });
 
   test('共有層から来た取得順が計画と違えば ZIP を作らず例外にする', async () => {

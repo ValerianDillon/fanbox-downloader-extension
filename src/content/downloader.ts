@@ -199,8 +199,8 @@ type MediaJob = {
 
 /** {@link createConcurrentFetchFile} の戻り値。共有層には `fetchFile` として渡す。 */
 export type ConcurrentFetchFile = NonNullable<FetchFile> & {
-  /** 取得を始めたが共有層へまだ引き渡していないジョブの数。引き渡したジョブの結果を保持していないことの検証に使う */
-  readonly heldJobCount: () => number;
+  /** 共有層へ引き渡し済みの位置に残っているスロットの数。常に 0 で、引き渡した結果を保持していないことの検証に使う */
+  readonly retainedHandedOverCount: () => number;
 };
 
 /**
@@ -254,12 +254,20 @@ export function createConcurrentFetchFile(
     }
     // 窓の中のジョブは取得中か取得済みで未消費のどちらかなので、進行中の取得数もこれで並列数以下になる
     while (nextToStart < jobs.length && nextToStart < handedOver + concurrency) {
+      // 取得関数の呼び出し中に中断されうるので、1 件ごとに確かめる
+      if (signal.aborted) {
+        resolvePendingAsAborted();
+        return;
+      }
       const index = nextToStart++;
       const job = jobs[index];
       const slot = slots[index];
       if (!slot) continue;
       slot.started = true;
-      void fetchFile(job.url, job.name, { kind: job.kind })
+      // async で包み、取得関数の同期的な throw も、このジョブの失敗として結果に入れる。
+      // そのまま呼ぶと、pump を呼んだ別のジョブの引き渡しへ例外が漏れる
+      const run = async () => fetchFile(job.url, job.name, { kind: job.kind });
+      void run()
         .then((value) => slot.resolve({ ok: true, value }))
         .catch((error: unknown) => slot.resolve({ ok: false, error }));
     }
@@ -290,7 +298,7 @@ export function createConcurrentFetchFile(
     }
   };
   return Object.assign(fetchInOrder, {
-    heldJobCount: () => slots.filter((slot) => slot?.started).length,
+    retainedHandedOverCount: () => slots.slice(0, handedOver).filter((slot) => slot !== null).length,
   });
 }
 
