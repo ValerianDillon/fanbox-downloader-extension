@@ -242,7 +242,6 @@ export function createConcurrentFetchFile(
   let nextToConsume = 0;
   // 共有層へ結果を引き渡し終えたジョブ数。先行取得の窓の起点で、結果を待っている間は進めない
   let handedOver = 0;
-  let poolStarted = false;
   const resolvePendingAsAborted = () => {
     for (const slot of slots) {
       if (slot && !slot.started) {
@@ -279,27 +278,23 @@ export function createConcurrentFetchFile(
   signal.addEventListener('abort', resolvePendingAsAborted, { once: true });
   const fetchInOrder: NonNullable<FetchFile> = async (url, name, context) => {
     // downloadZip が writable と ZIP writer を準備する前に通信を始めない。
-    // 最初の fetchFile 呼び出しを並列取得開始の合図にする。
-    if (!poolStarted) {
-      poolStarted = true;
-      pump();
-    }
-    const index = nextToConsume++;
+    // fetchFile の呼び出しを補充の合図にする。
+    pump();
+    const index = nextToConsume;
     const job = jobs[index];
     const slot = slots[index];
     if (job === undefined || !slot || job.url !== url || job.name !== name || job.kind !== context.kind) {
       throw new Error(`メディア取得順が ZIP の書き込み計画と一致しません (${name})`);
     }
-    try {
-      const result = await slot.promise;
-      if (!result.ok) throw result.error;
-      return result.value;
-    } finally {
-      // 取得エラーを投げたジョブも、結果を返したジョブと同じく引き渡し済みとして参照を外す
-      slots[index] = null;
-      handedOver = index + 1;
-      pump();
-    }
+    nextToConsume++;
+    const result = await slot.promise;
+    // 取得エラーで終わったジョブも、結果を返したジョブと同じく引き渡し済みとして参照を外す
+    slots[index] = null;
+    handedOver = index + 1;
+    // 取得エラーでは補充しない。共有層はこの例外で ZIP 実行を中止するので、次の通信を始めても使われない
+    if (!result.ok) throw result.error;
+    pump();
+    return result.value;
   };
   return Object.assign(fetchInOrder, {
     retainedHandedOverCount: () => slots.slice(0, handedOver).filter((slot) => slot !== null).length,
