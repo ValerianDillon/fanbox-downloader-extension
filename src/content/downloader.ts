@@ -197,20 +197,36 @@ type MediaJob = {
   readonly kind: 'cover' | 'file';
 };
 
-/** ZIP の書き込み順を保ったまま、先のメディアを指定数だけ先行取得する。 */
+/** {@link createConcurrentFetchFile} の戻り値。共有層には `fetchFile` として渡す。 */
+export type ConcurrentFetchFile = NonNullable<FetchFile> & {
+  /** 取得を始めたが共有層へまだ引き渡していないジョブの数。引き渡したジョブの結果を保持していないことの検証に使う */
+  readonly heldJobCount: () => number;
+};
+
+/**
+ * ZIP の書き込み順を保ったまま、先のメディアを指定数だけ先行取得する。
+ *
+ * 取得を始めてから共有層へ引き渡すまでのジョブを並列数以下に保ち、引き渡したジョブの結果は手放す。
+ * 進行中の取得数だけで次を始めると、書き込みが取得より遅いときに取得済みの Blob が溜まり続ける。
+ * 引き渡した結果を持ち続けると、取得したメディアの合計サイズぶんの Blob が ZIP 実行の終わりまで残る。
+ * Chrome が Blob に使える領域 (64 ビットのデスクトップでメモリ 2 GiB とディスクの一時領域) を使い切ると、
+ * 以後に作る Blob が壊れ、その読み出しが `NotReadableError` で失敗しうる。
+ */
 export function createConcurrentFetchFile(
   downloadObj: DownloadJsonObj,
   fetchFile: NonNullable<FetchFile>,
   requestedConcurrency: number,
   signal: AbortSignal,
-): NonNullable<FetchFile> {
+): ConcurrentFetchFile {
   const jobs: MediaJob[] = [];
   for (const post of downloadObj.posts) {
     if (post.cover) jobs.push({ url: post.cover.url, name: post.cover.name, kind: 'cover' });
     for (const file of post.files) jobs.push({ url: file.url, name: file.encodedName, kind: 'file' });
   }
   type Settled = { ok: true; value: Blob | null } | { ok: false; error: unknown };
-  const deferred = jobs.map(() => {
+  type Slot = { promise: Promise<Settled>; resolve: (value: Settled) => void; started: boolean };
+  // 共有層へ引き渡したジョブは null にして、解決値の Blob への参照を外す
+  const slots: Array<Slot | null> = jobs.map(() => {
     let resolve!: (value: Settled) => void;
     const promise = new Promise<Settled>((done) => {
       resolve = done;
@@ -218,15 +234,16 @@ export function createConcurrentFetchFile(
     return { promise, resolve, started: false };
   });
   const concurrency = Math.max(1, Math.min(MAX_MEDIA_CONCURRENCY, Math.trunc(requestedConcurrency) || 1));
-  let active = 0;
   let nextToStart = 0;
   let nextToConsume = 0;
+  // 共有層へ結果を引き渡し終えたジョブ数。先行取得の窓の起点で、結果を待っている間は進めない
+  let handedOver = 0;
   let poolStarted = false;
   const resolvePendingAsAborted = () => {
-    for (const item of deferred) {
-      if (!item.started) {
-        item.started = true;
-        item.resolve({ ok: true, value: null });
+    for (const slot of slots) {
+      if (slot && !slot.started) {
+        slot.started = true;
+        slot.resolve({ ok: true, value: null });
       }
     }
   };
@@ -235,23 +252,20 @@ export function createConcurrentFetchFile(
       resolvePendingAsAborted();
       return;
     }
-    while (active < concurrency && nextToStart < jobs.length) {
+    // 窓の中のジョブは取得中か取得済みで未消費のどちらかなので、進行中の取得数もこれで並列数以下になる
+    while (nextToStart < jobs.length && nextToStart < handedOver + concurrency) {
       const index = nextToStart++;
       const job = jobs[index];
-      const item = deferred[index];
-      item.started = true;
-      active++;
+      const slot = slots[index];
+      if (!slot) continue;
+      slot.started = true;
       void fetchFile(job.url, job.name, { kind: job.kind })
-        .then((value) => item.resolve({ ok: true, value }))
-        .catch((error: unknown) => item.resolve({ ok: false, error }))
-        .finally(() => {
-          active--;
-          pump();
-        });
+        .then((value) => slot.resolve({ ok: true, value }))
+        .catch((error: unknown) => slot.resolve({ ok: false, error }));
     }
   };
   signal.addEventListener('abort', resolvePendingAsAborted, { once: true });
-  return async (url, name, context) => {
+  const fetchInOrder: NonNullable<FetchFile> = async (url, name, context) => {
     // downloadZip が writable と ZIP writer を準備する前に通信を始めない。
     // 最初の fetchFile 呼び出しを並列取得開始の合図にする。
     if (!poolStarted) {
@@ -260,13 +274,24 @@ export function createConcurrentFetchFile(
     }
     const index = nextToConsume++;
     const job = jobs[index];
-    if (job === undefined || job.url !== url || job.name !== name || job.kind !== context.kind) {
+    const slot = slots[index];
+    if (job === undefined || !slot || job.url !== url || job.name !== name || job.kind !== context.kind) {
       throw new Error(`メディア取得順が ZIP の書き込み計画と一致しません (${name})`);
     }
-    const result = await deferred[index].promise;
-    if (!result.ok) throw result.error;
-    return result.value;
+    try {
+      const result = await slot.promise;
+      if (!result.ok) throw result.error;
+      return result.value;
+    } finally {
+      // 取得エラーを投げたジョブも、結果を返したジョブと同じく引き渡し済みとして参照を外す
+      slots[index] = null;
+      handedOver = index + 1;
+      pump();
+    }
   };
+  return Object.assign(fetchInOrder, {
+    heldJobCount: () => slots.filter((slot) => slot?.started).length,
+  });
 }
 
 /**
