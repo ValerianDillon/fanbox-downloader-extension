@@ -289,8 +289,16 @@ function singleGenerationSequenceArb(): fc.Arbitrary<UpdateSequence> {
  *
  * 既定の 100 回では、同じ世代の同じアセットに同時刻の食い違う結果が届く入力のような、
  * 条件の重なる入力がほとんど生成されない。1 回の試行は数十マイクロ秒なので、回数を上げても所要は小さい。
+ * 環境変数 `FBDL_PBT_RUNS` で上書きできる (多い試行回数で走らせる手順は `.claude/rules/testing.md`)。
  */
-const PROPERTY_RUNS = 1000;
+const PROPERTY_RUNS = propertyRunsFromEnv(process.env.FBDL_PBT_RUNS, 1000);
+
+function propertyRunsFromEnv(value: string | undefined, fallback: number): number {
+  if (value === undefined || value === '') return fallback;
+  const runs = Number(value);
+  if (!Number.isSafeInteger(runs) || runs < 1) throw new Error(`FBDL_PBT_RUNS は 1 以上の整数です: ${value}`);
+  return runs;
+}
 
 /**
  * 値を深く凍結する。
