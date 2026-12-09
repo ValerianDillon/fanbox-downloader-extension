@@ -156,7 +156,8 @@ const catalogPostSpecArb: fc.Arbitrary<CatalogPostSpec> = fc.record({
   ),
 });
 
-// 失敗したページ、打ち切りの理由、件数上限は同時に起きうる。完走は、全ページを見てどれも起きなかったときだけ。
+// 製品では、失敗したページの後に打ち切りか件数上限のどちらかが続きうる (打ち切りと件数上限は別の終わり方である)。
+// マージの入力としてはどの組も成り立つので、未完走の 3 項目は独立に選ぶ。完走は、全ページを見てどれも起きなかったときだけ。
 // 独立に選ぶと完走がまれになり、完走と未完走が同時刻で食い違う入力が減るので、完走を半分の確率で作る
 const scanSpecArb: fc.Arbitrary<ScanSpec> = fc.oneof(
   fc.constant<ScanSpec>({ completedFullScan: true, failedPageCount: 0, stoppedReason: null, limited: false }),
@@ -440,6 +441,7 @@ describe('履歴のマージの性質', () => {
           // 例外は既知の挙動の 1 つだけである (下の「到着順に依存する既知の挙動」で固定している)。
           // revision が null のより新しい実績 N が、W と同じ世代の別の実績 I に負けて名前を name-only で残し、
           // その後に届いた最新の実績 W と同じ世代のマージで出会うと、時刻の新しい name-only が残る。
+          // N が先に別の世代に負け、その世代を経て I に名前が渡る間接の経路も同じ結果になる。
           // N と I が W より先に届いたときに限って例外とし、W と N が直接出会う経路は例外にしない。
           // I が同じアセットの結果を持っていて引き継ぎが起きない入力も到着順だけで例外に含めるが、
           // 残った記録が N の名前と時刻に一致することも求めるので、例外に入るのは N の名前が残った場合だけである
@@ -470,6 +472,30 @@ describe('履歴のマージの性質', () => {
             if (!fromNewerUnknown) expect(kept).toEqual(asset);
           }
           if (expected.bodyWritten) expect(actual?.bodyWritten).toBe(true);
+        }
+      }),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('時刻が同じでも、revision の分かっている実績は revision が null の実績に勝つ (更新時刻を取得できなかった実績で、分かっている世代の記録を置き換えないため)。', () => {
+    // 最も優先される実績が 1 つに決まる投稿だけを比べる。revision の分かっている別世代が同時刻に並ぶと、
+    // 先に届いた方を残す規則なので到着順で変わる (その規則は既存の例示テストが固定している)
+    fc.assert(
+      fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ reordered }) => {
+        const history = applyAll(reordered);
+        for (const postId of POST_IDS) {
+          const inputs = savedInputs(reordered, postId);
+          if (inputs.length === 0) continue;
+          const rank = (post: SavedPost) => (post.revision === null ? 0 : 1_000_000) + post.savedAt;
+          const best = Math.max(...inputs.map(rank));
+          const winners = inputs.filter((post) => rank(post) === best);
+          if (winners.length !== 1) continue;
+          const actual = history?.saved.find((post) => post.postId === postId);
+          expect(actual === undefined ? null : [generationKey(actual), actual.savedAt]).toEqual([
+            generationKey(winners[0]),
+            winners[0].savedAt,
+          ]);
         }
       }),
       { numRuns: PROPERTY_RUNS },
@@ -664,6 +690,8 @@ describe('履歴のマージの性質', () => {
     fc.assert(
       fc.property(singleGenerationSequenceArb(), ({ reordered }) => {
         const history = applyAll(reordered);
+        const postIds = [...new Set(reordered.flatMap((update) => (update.saved ?? []).map((input) => input.postId)))];
+        expect((history?.saved ?? []).map((post) => post.postId).sort()).toEqual(postIds.sort());
         for (const post of history?.saved ?? []) {
           const records = savedInputs(reordered, post.postId).flatMap((input) => input.assets);
           const identities = [...new Set(records.map(identityKey))].sort();
