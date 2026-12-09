@@ -519,7 +519,8 @@ describe('履歴のマージの性質', () => {
     // 投稿 1 件に、時刻 1 か 2 の観測を 1〜4 件作る。各観測は共通の基準から 1 項目だけを変えるか、変えずに作り、
     // 同時刻で 1 項目だけ違う観測の組を多く生成する。変える項目は製品の観測で変わりうるもの
     // (updatedDatetime、題名、公開日時、カバーと画像の有無、画像の ID、添付の元名、拡張子、size) と、アセットの並びである。
-    // 元名は全てのアセットで同じにして、画像の ID だけが違う観測を作る。
+    // 元名は全てのアセットで同じにして、画像の ID だけが違う観測と、画像 a が同じ ID の添付 a に変わった
+    // (kind だけが違う) 観測を作る。そのため常に置く添付は ID を c にする。
     // 値は「違うかどうか」が分かる 2 種類か 4 種類に絞る。文字列の正規化や時刻の粒度のような比べ方の細部は、
     // この性質ではなく例示のテストが受け持つ
     const CHANGES = [
@@ -535,7 +536,12 @@ describe('履歴のマージの性質', () => {
       'size',
       'order',
       'empty',
+      'kind',
     ] as const;
+    const imageA: Identity = { kind: 'image', assetId: 'a' };
+    const imageB: Identity = { kind: 'image', assetId: 'b' };
+    const fileA: Identity = { kind: 'file', assetId: 'a' };
+    const fileC: Identity = { kind: 'file', assetId: 'c' };
     const observationsArb = fc.record({
       base: fc.record({
         revision: fc.constantFrom<string | null>('r1', null),
@@ -570,9 +576,11 @@ describe('履歴のマージの性質', () => {
             complete,
             assets: [
               ...(withCover ? [{ identity: IDENTITIES[0], ...unchanged }] : []),
-              ...(withImage ? [{ identity: IDENTITIES[change === 'imageId' ? 2 : 1], ...unchanged }] : []),
+              ...(withImage
+                ? [{ identity: change === 'imageId' ? imageB : change === 'kind' ? fileA : imageA, ...unchanged }]
+                : []),
               {
-                identity: IDENTITIES[3],
+                identity: fileC,
                 sizeVariant:
                   change === 'size' ? (base.sizeVariant + sizeShift) % CATALOG_SIZES.length : base.sizeVariant,
                 nameVariant: change === 'name' ? 1 : 0,
@@ -598,10 +606,16 @@ describe('履歴のマージの性質', () => {
         expect(actual?.observedAt).toBe(newestAt);
         // 残った内容は最も新しい観測のどれかと同じで、complete はそれらが全て complete で内容が揃うときだけ、かつそのときは必ず真。
         // 内容には公開日時とアセットの size も含める (どちらかだけが違う観測も食い違いである)
-        const content = (post: CatalogPost) =>
-          JSON.stringify([post.updatedDatetime, post.title, post.publishedDatetime, byIdentity(post.assets)]);
-        expect(newest.map(content)).toContain(actual === undefined ? '' : content(actual));
-        const agreed = newest.every((post) => post.complete && content(post) === content(newest[0]));
+        // キーの並びに左右されないよう、構造として比べる
+        const content = (post: CatalogPost) => ({
+          updatedDatetime: post.updatedDatetime,
+          title: post.title,
+          publishedDatetime: post.publishedDatetime,
+          assets: byIdentity(post.assets),
+        });
+        const sameContent = (a: CatalogPost, b: CatalogPost) => Bun.deepEquals(content(a), content(b));
+        expect(actual !== undefined && newest.some((post) => sameContent(post, actual))).toBe(true);
+        const agreed = newest.every((post) => post.complete && sameContent(post, newest[0]));
         expect(actual?.complete).toBe(agreed);
       }),
       // 1 回の試行が軽く、特定の 1 項目だけが違い両方 complete の組は 1,000 回では毎回は生成されないので、回数を増やす
