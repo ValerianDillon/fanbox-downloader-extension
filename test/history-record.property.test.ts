@@ -390,7 +390,7 @@ describe('履歴のマージの性質', () => {
 
   test('revision が分かり、時刻が違い、投稿の世代ごとに差分が 1 件で、採番規則のバージョンが同じなら、到着順を入れ替えても保存実績は結果と名前まで変わらない (既知の挙動の起きない範囲では到着順に依存させないため)。', () => {
     // 同じ世代の差分が 2 件以上あるとき、revision が null の差分があるとき、バージョンの違う世代があるときは、
-    // 到着順で結果と名前が変わる。その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
+    // 到着順で結果と名前が変わることがある。その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
     // 投稿 1 件に、世代の違う差分を 2〜4 件作る (revision 2 個 × 投稿ディレクトリ 2 個 = 世代 4 個)。
     // 時刻は生成した順に 10 ずつ増やし、乱数の鍵で到着順を入れ替える
     const knownRevisions: GenerationRange = { revisions: ['r1', 'r2'], formatVersions: [1], directoryVariants: [0, 1] };
@@ -443,8 +443,11 @@ describe('履歴のマージの性質', () => {
           // その後に届いた最新の実績 W と同じ世代のマージで出会うと、時刻の新しい name-only が残る。
           // N が先に別の世代に負け、その世代を経て I に名前が渡る間接の経路も同じ結果になる。
           // N と I が W より先に届いたときに限って例外とし、W と N が直接出会う経路は例外にしない。
-          // I が同じアセットの結果を持っていて引き継ぎが起きない入力も到着順だけで例外に含めるが、
-          // 残った記録が N の名前と時刻に一致することも求めるので、例外に入るのは N の名前が残った場合だけである
+          // 上書きした name-only は、W より後に届いたさらに新しい null の実績の名前に置き換わることもある
+          // (名前だけの記録どうしは時刻の新しい方を残す)。
+          // そこで、W より先に届いた新しい null の実績がそのアセットを持つことと、残った記録が W より新しい
+          // いずれかの null の実績の名前と時刻に一致することを求める。I が同じアセットの結果を持っていて
+          // 引き継ぎが起きない入力も到着順だけで例外に含めるが、例外に入るのは null の実績の名前が残った場合だけである
           const arrival = (post: SavedPost) => reordered.findIndex((update) => update.saved?.includes(post));
           const intermediateMerged = inputs.some(
             (input) =>
@@ -454,20 +457,23 @@ describe('履歴のマージの性質', () => {
           );
           for (const asset of expected.assets) {
             const kept = actual?.assets.find((candidate) => identityKey(candidate) === identityKey(asset));
+            const newerUnknown = inputs.filter(
+              (input) =>
+                input.revision === null &&
+                input.savedAt > expected.savedAt &&
+                input.assets.some((candidate) => identityKey(candidate) === identityKey(asset)),
+            );
             const fromNewerUnknown =
               intermediateMerged &&
               kept?.outcome === 'name-only' &&
-              inputs.some(
-                (input) =>
-                  input.revision === null &&
-                  input.savedAt > expected.savedAt &&
-                  arrival(input) < arrival(expected) &&
-                  input.assets.some(
-                    (candidate) =>
-                      identityKey(candidate) === identityKey(asset) &&
-                      candidate.archiveName === kept.archiveName &&
-                      candidate.savedAt === kept.savedAt,
-                  ),
+              newerUnknown.some((input) => arrival(input) < arrival(expected)) &&
+              newerUnknown.some((input) =>
+                input.assets.some(
+                  (candidate) =>
+                    identityKey(candidate) === identityKey(asset) &&
+                    candidate.archiveName === kept.archiveName &&
+                    candidate.savedAt === kept.savedAt,
+                ),
               );
             if (!fromNewerUnknown) expect(kept).toEqual(asset);
           }
@@ -496,6 +502,13 @@ describe('履歴のマージの性質', () => {
             generationKey(winners[0]),
             winners[0].savedAt,
           ]);
+          // 実績が 2 件だけなら既知の挙動 (3 件以上の出会い方で起きる) は起きないので、
+          // 勝った実績自身のアセットの結果が、同時刻の負けた側に上書きされずに残ることも確認する
+          if (inputs.length !== 2) continue;
+          for (const asset of winners[0].assets) {
+            const kept = actual?.assets.find((candidate) => identityKey(candidate) === identityKey(asset));
+            expect({ postId, kept }).toEqual({ postId, kept: asset });
+          }
         }
       }),
       { numRuns: PROPERTY_RUNS },
@@ -521,6 +534,7 @@ describe('履歴のマージの性質', () => {
       'extension',
       'size',
       'order',
+      'empty',
     ] as const;
     const observationsArb = fc.record({
       base: fc.record({
@@ -535,6 +549,8 @@ describe('履歴のマージの性質', () => {
           change: fc.constantFrom(...CHANGES),
           sizeShift: fc.integer({ min: 1, max: CATALOG_SIZES.length - 1 }),
           complete: fc.boolean(),
+          // 製品はカタログと scan を同じ差分で送り、ページの取得に失敗した scan でも、取れた投稿は complete で送る
+          scan: fc.option(scanSpecArb, { nil: undefined }),
           at: fc.integer({ min: 1, max: 2 }),
         }),
         { minLength: 1, maxLength: 4 },
@@ -542,7 +558,7 @@ describe('履歴のマージの性質', () => {
     });
     fc.assert(
       fc.property(observationsArb, ({ base, observations }) => {
-        const updates = observations.map(({ change, sizeShift, complete, at }) => {
+        const updates = observations.map(({ change, sizeShift, complete, scan, at }) => {
           const unchanged = { sizeVariant: 0, nameVariant: 0, extensionVariant: 0 };
           const withCover = change === 'cover' ? !base.withCover : base.withCover;
           const withImage = change === 'image' ? !base.withImage : base.withImage;
@@ -564,9 +580,15 @@ describe('履歴のマージの性質', () => {
               },
             ],
           };
-          // 並びだけが違う観測は食い違いではない (内容の比較はアセットを identity 順に並べ替えてから行う)
-          const ordered = change === 'order' ? { ...spec, assets: [...spec.assets].reverse() } : spec;
-          return buildUpdate({ zipVariant: 0, catalog: [ordered] }, at);
+          // 並びだけが違う観測は食い違いではない (内容の比較はアセットを identity 順に並べ替えてから行う)。
+          // アセットを 1 つも持たない観測も、最も新しければそのまま残る
+          const ordered =
+            change === 'order'
+              ? { ...spec, assets: [...spec.assets].reverse() }
+              : change === 'empty'
+                ? { ...spec, assets: [] }
+                : spec;
+          return buildUpdate({ zipVariant: 0, catalog: [ordered], ...(scan === undefined ? {} : { scan }) }, at);
         });
         // マージが差分を書き換えても期待値が一緒に変わらないよう、マージの前に複製しておく
         const inputs = structuredClone(updates.flatMap((update) => update.catalog ?? []));
