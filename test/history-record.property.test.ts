@@ -130,6 +130,9 @@ const CATALOG_IDENTITIES: readonly Identity[] = [
   { kind: 'file', assetId: 'a' },
 ];
 
+/** カタログの file 系アセットの size。省略と 0 を含める */
+const CATALOG_SIZES: readonly (number | undefined)[] = [undefined, 0, 32, 64];
+
 const catalogPostSpecArb: fc.Arbitrary<CatalogPostSpec> = fc.record({
   postId: fc.constantFrom(...POST_IDS),
   revision: fc.constantFrom<string | null>('r1', null),
@@ -139,7 +142,7 @@ const catalogPostSpecArb: fc.Arbitrary<CatalogPostSpec> = fc.record({
   assets: fc.uniqueArray(
     fc.record({
       identity: fc.constantFrom(...CATALOG_IDENTITIES),
-      sizeVariant: fc.constantFrom(0, 1),
+      sizeVariant: fc.integer({ min: 0, max: CATALOG_SIZES.length - 1 }),
       nameVariant: fc.constant(0),
       extensionVariant: fc.constant(0),
     }),
@@ -198,19 +201,22 @@ function buildCatalogPost(spec: CatalogPostSpec, at: number): CatalogPost {
     publishedDatetime: spec.published,
     complete: spec.complete,
     assets: spec.assets.map(({ identity, sizeVariant, nameVariant, extensionVariant }): HistoryAsset => {
+      // 元名は identity と無関係にする。製品は投稿の全ての画像に投稿の題名を元名として付ける
       const asset: HistoryAsset = {
         ...identity,
-        originalName: `${identityTag(identity)}-${nameVariant}`,
+        originalName: `name-${nameVariant}`,
         extension: ['png', 'jpg'][extensionVariant],
       };
-      // size は file 系のアセットにしか無い
-      return identity.kind === 'file' ? { ...asset, size: 32 * (sizeVariant + 1) } : asset;
+      // size は file 系のアセットにしか無く、取れないときは省かれ、0 のこともある
+      const size = CATALOG_SIZES[sizeVariant];
+      return identity.kind === 'file' && size !== undefined ? { ...asset, size } : asset;
     }),
   };
 }
 
 function buildUpdate(spec: UpdateSpec, at: number): CreatorHistoryUpdate {
-  const zipName = `zip-${at}-${spec.zipVariant}.zip`;
+  // ZIP 名は利用者が選ぶので、別の時刻の書き込みが同じ名前を使うことがある
+  const zipName = `zip-${spec.zipVariant}.zip`;
   return {
     creatorId: CREATOR_ID,
     at,
@@ -323,16 +329,18 @@ describe('履歴のマージの性質', () => {
       fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ updates }) => {
         const history = applyAll(updates.slice(0, -1));
         const last = updates[updates.length - 1];
+        const sent = structuredClone(last);
         const once = mergeCreatorHistory(history, last);
-        // 二度目のマージが一度目の結果を書き換えても見逃さないよう、比べる前に複製しておく
+        // 二度目のマージが一度目の結果や差分を書き換えても見逃さないよう、比べる前に複製しておく
         const expected = structuredClone(once);
         expect(mergeCreatorHistory(once, last)).toEqual(expected);
+        expect(last).toEqual(sent);
       }),
       { numRuns: PROPERTY_RUNS },
     );
   });
 
-  test('採番規則のバージョンが同じ差分は、到着順を入れ替えても世代、投稿の savedAt、記録の残るアセット、カタログ、scan が変わらない (遅れて届いた差分で記録を巻き戻さないため)。', () => {
+  test('採番規則のバージョンが同じで時刻の違う差分は、到着順を入れ替えても世代、投稿の savedAt、記録の残るアセット、カタログ、scan が変わらない (遅れて届いた差分で記録を巻き戻さないため)。', () => {
     // バージョンの違う世代をまたぐと名前の引き継ぎが止まり、到着順でアセットの記録が残るかが変わる。
     // その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
     fc.assert(
@@ -346,7 +354,7 @@ describe('履歴のマージの性質', () => {
     );
   });
 
-  test('revision が分かり、投稿の世代ごとに差分が 1 件で、採番規則のバージョンが同じなら、到着順を入れ替えても保存実績は結果と名前まで変わらない (既知の挙動の起きない範囲では到着順に依存させないため)。', () => {
+  test('revision が分かり、時刻が違い、投稿の世代ごとに差分が 1 件で、採番規則のバージョンが同じなら、到着順を入れ替えても保存実績は結果と名前まで変わらない (既知の挙動の起きない範囲では到着順に依存させないため)。', () => {
     // 同じ世代の差分が 2 件以上あるとき、revision が null の差分があるとき、バージョンの違う世代があるときは、
     // 到着順で結果と名前が変わる。その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
     // 投稿 1 件に、世代の違う差分を 2〜4 件作る (revision 2 個 × 投稿ディレクトリ 2 個 = 世代 4 個)。
@@ -436,25 +444,41 @@ describe('履歴のマージの性質', () => {
   test('カタログは最も新しい観測を残し、同時刻の観測が食い違えば complete を真にしない (古い観測や曖昧な観測で post.info の省略を成立させないため)。', () => {
     // 投稿 1 件に、時刻 1 か 2 の観測を 1〜4 件作る。各観測は共通の基準から 1 項目だけを変えるか、変えずに作り、
     // 同時刻で 1 項目だけ違う観測の組を多く生成する。変える項目は製品の観測で変わりうるもの
-    // (updatedDatetime、題名、公開日時、カバーと画像の有無、添付の元名、拡張子、size) である
-    const CHANGES = ['none', 'revision', 'title', 'published', 'cover', 'image', 'name', 'extension', 'size'] as const;
-    const flip = (value: number) => 1 - value;
+    // (updatedDatetime、題名、公開日時、カバーと画像の有無、画像の ID、添付の元名、拡張子、size) である。
+    // 元名は全てのアセットで同じにして、画像の ID だけが違う観測を作る
+    const CHANGES = [
+      'none',
+      'revision',
+      'title',
+      'published',
+      'cover',
+      'image',
+      'imageId',
+      'name',
+      'extension',
+      'size',
+    ] as const;
     const observationsArb = fc.record({
       base: fc.record({
         revision: fc.constantFrom<string | null>('r1', null),
         published: fc.constantFrom<string | null>('p1', null),
         withCover: fc.boolean(),
         withImage: fc.boolean(),
-        sizeVariant: fc.constantFrom(0, 1),
+        sizeVariant: fc.integer({ min: 0, max: CATALOG_SIZES.length - 1 }),
       }),
       observations: fc.array(
-        fc.record({ change: fc.constantFrom(...CHANGES), complete: fc.boolean(), at: fc.integer({ min: 1, max: 2 }) }),
+        fc.record({
+          change: fc.constantFrom(...CHANGES),
+          sizeShift: fc.integer({ min: 1, max: CATALOG_SIZES.length - 1 }),
+          complete: fc.boolean(),
+          at: fc.integer({ min: 1, max: 2 }),
+        }),
         { minLength: 1, maxLength: 4 },
       ),
     });
     fc.assert(
       fc.property(observationsArb, ({ base, observations }) => {
-        const updates = observations.map(({ change, complete, at }) => {
+        const updates = observations.map(({ change, sizeShift, complete, at }) => {
           const unchanged = { sizeVariant: 0, nameVariant: 0, extensionVariant: 0 };
           const withCover = change === 'cover' ? !base.withCover : base.withCover;
           const withImage = change === 'image' ? !base.withImage : base.withImage;
@@ -466,10 +490,11 @@ describe('履歴のマージの性質', () => {
             complete,
             assets: [
               ...(withCover ? [{ identity: IDENTITIES[0], ...unchanged }] : []),
-              ...(withImage ? [{ identity: CATALOG_IDENTITIES[0], ...unchanged }] : []),
+              ...(withImage ? [{ identity: IDENTITIES[change === 'imageId' ? 2 : 1], ...unchanged }] : []),
               {
-                identity: CATALOG_IDENTITIES[1],
-                sizeVariant: change === 'size' ? flip(base.sizeVariant) : base.sizeVariant,
+                identity: IDENTITIES[3],
+                sizeVariant:
+                  change === 'size' ? (base.sizeVariant + sizeShift) % CATALOG_SIZES.length : base.sizeVariant,
                 nameVariant: change === 'name' ? 1 : 0,
                 extensionVariant: change === 'extension' ? 1 : 0,
               },
@@ -477,7 +502,8 @@ describe('履歴のマージの性質', () => {
           };
           return buildUpdate({ zipVariant: 0, catalog: [spec] }, at);
         });
-        const inputs = updates.flatMap((update) => update.catalog ?? []);
+        // マージが差分を書き換えても期待値が一緒に変わらないよう、マージの前に複製しておく
+        const inputs = structuredClone(updates.flatMap((update) => update.catalog ?? []));
         const actual = applyAll(updates)?.catalog.find((post) => post.postId === 'post-1');
         const newestAt = Math.max(...inputs.map((post) => post.observedAt));
         const newest = inputs.filter((post) => post.observedAt === newestAt);
@@ -592,29 +618,29 @@ describe('履歴のマージの性質', () => {
     );
   });
 
-  test('世代が入れ替わらない投稿では、より新しい結果が届いたアセットは written に戻らない (最新の試行の失敗を古い保存済みで隠さないため)。', () => {
+  test('世代が入れ替わらない投稿では、各アセットは最も新しい時刻の結果を残し、同時刻で食い違えば written でない方を残す (最新の試行の失敗を古い保存済みで隠さず、書けた結果も落とさないため)。', () => {
     // 別の世代に一度置き換えられると、その世代の新しい結果が消えることがあり、後から届いた古い written が残る。
     // その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
     fc.assert(
       fc.property(updateSequenceArb({ distinctTimes: false, generations: SINGLE_GENERATION }), ({ reordered }) => {
         const history = applyAll(reordered);
         for (const post of history?.saved ?? []) {
-          const inputs = sameGenerationInputs(reordered, post);
+          const records = savedInputs(reordered, post.postId).flatMap((input) => input.assets);
+          const identities = [...new Set(records.map(identityKey))].sort();
+          expect(byIdentity(post.assets).map(identityKey)).toEqual(identities);
           for (const asset of post.assets) {
-            if (asset.outcome !== 'written') continue;
-            // 同時刻の食い違いは written でない方を採る規則 (`preferSavedAsset`) に合わせる
-            const superseded = inputs.some((input) =>
-              input.assets.some(
-                (candidate) =>
-                  identityKey(candidate) === identityKey(asset) &&
-                  (candidate.savedAt > asset.savedAt ||
-                    (candidate.savedAt === asset.savedAt && candidate.outcome !== 'written')),
-              ),
-            );
-            expect({ postId: post.postId, asset, superseded }).toEqual({
+            const candidates = records.filter((record) => identityKey(record) === identityKey(asset));
+            const newestAt = Math.max(...candidates.map((record) => record.savedAt));
+            const newest = candidates.filter((record) => record.savedAt === newestAt);
+            const outcome = newest.some((record) => record.outcome === 'failed') ? 'failed' : 'written';
+            // 残った記録は、最も新しい時刻にその結果を報告した差分のどれかと同じである
+            const survivors = newest.filter((record) => record.outcome === outcome);
+            expect({ postId: post.postId, asset }).toEqual({
               postId: post.postId,
-              asset,
-              superseded: false,
+              asset:
+                survivors.find(
+                  (record) => record.zipName === asset.zipName && record.archiveName === asset.archiveName,
+                ) ?? survivors[0],
             });
           }
         }
@@ -627,17 +653,16 @@ describe('履歴のマージの性質', () => {
 /*
  * 到着順で結果が変わることが分かっている入力の、今の結果を固定する。
  *
- * いずれも、同じ投稿に複数の世代の実績があり、ある世代の記録が別の世代の実績に一度置き換えられる到着順で起きる。
- * 置き換えられるのは、最後に残る世代自身の記録のこと (最初の例) もあれば、
- * 最後に残る世代が名前を引き継ぐはずだった別の世代の記録のこと (採番規則のバージョンの例) もある。
- * 時刻の順に届いても起きることがある (最初の例の ABC)。
- * マージは投稿ごとに 1 世代の実績しか持たないので、置き換えられた世代の記録は
- * `name-only` に落ちるか (バージョンが同じとき)、消える (バージョンが違うとき)。
- * 消えた記録がその世代のより新しい `failed` なら、後から届いた同じ世代の古い `written` がそのまま残る。
- * また、別の世代から引き継いだ `name-only` は、同じ世代のマージで時刻の新しい結果として扱われ、
- * その世代自身の `written` と名前を上書きする。
- * 世代の勝敗は revision の分かっている実績を時刻によらず優先するが、名前だけの記録どうしは時刻で比べるので、
- * revision が null の実績が割り当てた名前が残るかも到着順で変わる。
+ * マージは投稿ごとに 1 世代の実績しか持たず、勝つ世代が決まるたびに、負けた世代の記録は引き継がれる分を除いて捨てられる。
+ * 引き継がれるのは、採番規則のバージョンが同じで、勝った世代に結果の無いアセットの名前だけで、`name-only` として残る。
+ * そのため同じ投稿に複数の世代の実績があると、どの記録がどの順で出会うかで次のことが起きる。
+ * - 残る世代自身の記録が別の世代に一度負け、`name-only` に落ちるか消える (1 番目と 6 番目の例)。
+ *   消えた記録がその世代のより新しい `failed` なら、後から届いた同じ世代の古い `written` がそのまま残る
+ * - 負けた世代の名前が、勝った世代に同じアセットの結果があるために捨てられる (2 番目と 4 番目の例)
+ * - 負けた世代から引き継いだ `name-only` が、同じ世代のマージで時刻の新しい結果として扱われ、
+ *   その世代自身の `written` と名前を上書きする (2 番目と 3 番目の例)
+ * - バージョンの違う世代に一度負けた世代の名前が、残る世代に引き継がれずに消える (5 番目の例)
+ * 時刻の順に届いても起きることがある (1 番目の例の ABC)。
  * 誤りの向きは、保存済みのものを未保存として扱う (再ダウンロードが増える)、archive 名を付け替える、
  * 最新の試行の失敗を古い保存済みで隠す、のいずれかである。残る `written` は、どれも残った世代の差分が
  * その ZIP で書けたと報告したものに限られる (上の性質のテストが確認している)。
@@ -810,7 +835,7 @@ describe('到着順に依存する既知の挙動 (許すか直すかは未決�
 
   test('世代の入れ替わりで同じ世代のより新しい failed が消えると、後から届いた古い written が残る。', () => {
     // A、B、D は同じ世代 (バージョン 2) で、B (時刻 200) は A (時刻 100) が書いた x の再試行に失敗している。
-    // その間の時刻にバージョン 1 の C がある。バージョンをまたぐ引き継ぎはしないので、B が C に置き換えられると
+    // B と D の間の時刻にバージョン 1 の C がある。バージョンをまたぐ引き継ぎはしないので、B が C に置き換えられると
     // B の failed は消える。その後に A が届くと、残る世代 D に A の x の written だけが入る
     const generation = { archiveDirectory: 'post-1-dir', revision: 'r1', bodyWritten: true };
     const failed = (update: CreatorHistoryUpdate): CreatorHistoryUpdate => ({
