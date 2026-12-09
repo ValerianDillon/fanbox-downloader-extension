@@ -15,6 +15,9 @@ paths:
 - 分割転送 (Issue #22) は `e2e/large-media.spec.ts` が 48 MiB / 64 MiB 超のファイルを SHA-256 で照合する。50 MiB 級の fixture はリポジトリに置かずテスト実行時に生成する
 - 実ファイル保存と mtime 検証は smoke test の対象外 (`showSaveFilePicker` はネイティブダイアログを要求し自動化できない)。`publishedDatetime` の mtime 反映は `test/downloader.test.ts` でカバー
 - **失敗経路だけを assert するテストは、実装が常に失敗を返しても通る。** 値を返す関数には成功経路の値を必ず 1 件は assert する
+- fast-check の性質の試験を足したり生成器を変えたりしたら、`FBDL_PBT_RUNS=50000 bun run test test/history-record.property.test.ts --timeout 900000` で一度走らせる
+  - 既定の試行回数で通っても、多い試行回数でだけ反例が出ることがある
+  - `--timeout` が無いと、bun の既定の 1 件 5 秒の上限を超えた試験が timed out として落ちる
 
 ## WSL2 headless の癖
 
