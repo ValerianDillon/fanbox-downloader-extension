@@ -24,6 +24,10 @@ import {
  * 投稿ごとに変え、`complete: false` も作る。マージの契約はどの組み合わせにも成り立つはずだからである。
  * archive 名は identity ごとに別の接頭辞を持たせ、凍結名の衝突 (`assertNoArchiveNameCollision` が投げる入力) を作らない。
  * 衝突の検査は例示テスト (`history-record.test.ts`) が受け持つ。
+ *
+ * ここで確認するのは、到着順、同時刻の扱い、記録の出所、入力を書き換えないことである。
+ * 各項目の値は「同じか違うか」が分かる少数の種類に絞り、比べ方の細部 (文字列の正規化、時刻の粒度、
+ * archive 名の衝突の鍵) は確認しない。それらは例示テストが受け持つ。
  */
 
 const CREATOR_ID = 'creator-1';
@@ -99,6 +103,8 @@ const ALL_GENERATIONS: GenerationRange = {
 const SINGLE_FORMAT_VERSION: GenerationRange = { ...ALL_GENERATIONS, formatVersions: [1] };
 /** 投稿ごとに世代が 1 つしかなく、世代の入れ替わりが起きない範囲 */
 const SINGLE_GENERATION: GenerationRange = { revisions: ['r1'], formatVersions: [1], directoryVariants: [0] };
+/** revision が null 同士も同じ世代なので、世代が 1 つの範囲は revision が null のものも作る */
+const SINGLE_UNKNOWN_GENERATION: GenerationRange = { ...SINGLE_GENERATION, revisions: [null] };
 
 function savedPostSpecArb(range: GenerationRange): fc.Arbitrary<SavedPostSpec> {
   return fc.record({
@@ -150,11 +156,17 @@ const catalogPostSpecArb: fc.Arbitrary<CatalogPostSpec> = fc.record({
   ),
 });
 
-const scanSpecArb: fc.Arbitrary<ScanSpec> = fc.constantFrom<ScanSpec>(
-  { completedFullScan: true, failedPageCount: 0, stoppedReason: null, limited: false },
-  { completedFullScan: false, failedPageCount: 1, stoppedReason: null, limited: false },
-  { completedFullScan: false, failedPageCount: 0, stoppedReason: 'rate-limit-exhausted', limited: false },
-  { completedFullScan: false, failedPageCount: 0, stoppedReason: null, limited: true },
+// 失敗したページ、打ち切りの理由、件数上限は同時に起きうる。完走は、全ページを見てどれも起きなかったときだけ。
+// 独立に選ぶと完走がまれになり、完走と未完走が同時刻で食い違う入力が減るので、完走を半分の確率で作る
+const scanSpecArb: fc.Arbitrary<ScanSpec> = fc.oneof(
+  fc.constant<ScanSpec>({ completedFullScan: true, failedPageCount: 0, stoppedReason: null, limited: false }),
+  fc
+    .record({
+      failedPageCount: fc.integer({ min: 0, max: 2 }),
+      stoppedReason: fc.constantFrom<string | null>(null, 'rate-limit-exhausted', 'transport-exhausted'),
+      limited: fc.boolean(),
+    })
+    .map((scan) => ({ ...scan, completedFullScan: false })),
 );
 
 function updateSpecArb(range: GenerationRange): fc.Arbitrary<UpdateSpec> {
@@ -263,6 +275,14 @@ function updateSequenceArb(options: {
   });
 }
 
+/** 投稿ごとの世代が 1 つだけの差分の列 (revision が r1 のものと null のもの) */
+function singleGenerationSequenceArb(): fc.Arbitrary<UpdateSequence> {
+  return fc.oneof(
+    updateSequenceArb({ distinctTimes: false, generations: SINGLE_GENERATION }),
+    updateSequenceArb({ distinctTimes: false, generations: SINGLE_UNKNOWN_GENERATION }),
+  );
+}
+
 /**
  * 性質ごとの試行回数。
  *
@@ -271,8 +291,25 @@ function updateSequenceArb(options: {
  */
 const PROPERTY_RUNS = 1000;
 
+/**
+ * 値を深く凍結する。
+ *
+ * マージは渡された履歴と差分を書き換えてはならない (書き換えると、呼び出し側が持つ前の履歴や再送する差分が変わる)。
+ * 凍結した値への書き込みは strict mode で例外になるので、全ての性質のテストがこの約束も確認する
+ */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 function applyAll(updates: readonly CreatorHistoryUpdate[]): CreatorHistory | null {
-  return updates.reduce<CreatorHistory | null>((history, update) => mergeCreatorHistory(history, update), null);
+  return updates.reduce<CreatorHistory | null>(
+    (history, update) => mergeCreatorHistory(deepFreeze(history), deepFreeze(update)),
+    null,
+  );
 }
 
 function generationKey(post: SavedPost): string {
@@ -329,12 +366,8 @@ describe('履歴のマージの性質', () => {
       fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ updates }) => {
         const history = applyAll(updates.slice(0, -1));
         const last = updates[updates.length - 1];
-        const sent = structuredClone(last);
-        const once = mergeCreatorHistory(history, last);
-        // 二度目のマージが一度目の結果や差分を書き換えても見逃さないよう、比べる前に複製しておく
-        const expected = structuredClone(once);
-        expect(mergeCreatorHistory(once, last)).toEqual(expected);
-        expect(last).toEqual(sent);
+        const once = deepFreeze(mergeCreatorHistory(history, deepFreeze(last)));
+        expect(mergeCreatorHistory(once, last)).toEqual(once);
       }),
       { numRuns: PROPERTY_RUNS },
     );
@@ -405,9 +438,11 @@ describe('履歴のマージの性質', () => {
           ]);
           // 最も新しい ZIP の結果は、同じ世代の古い結果にも別の世代の名前にも上書きされない。
           // 例外は既知の挙動の 1 つだけである (下の「到着順に依存する既知の挙動」で固定している)。
-          // revision が null のより新しい実績 N が、同じ世代の別の実績 I に負けて名前を name-only で残し、
+          // revision が null のより新しい実績 N が、W と同じ世代の別の実績 I に負けて名前を name-only で残し、
           // その後に届いた最新の実績 W と同じ世代のマージで出会うと、時刻の新しい name-only が残る。
-          // N と I が W より先に届いたときに限って例外とし、W と N が直接出会う経路は例外にしない
+          // N と I が W より先に届いたときに限って例外とし、W と N が直接出会う経路は例外にしない。
+          // I が同じアセットの結果を持っていて引き継ぎが起きない入力も到着順だけで例外に含めるが、
+          // 残った記録が N の名前と時刻に一致することも求めるので、例外に入るのは N の名前が残った場合だけである
           const arrival = (post: SavedPost) => reordered.findIndex((update) => update.saved?.includes(post));
           const intermediateMerged = inputs.some(
             (input) =>
@@ -444,8 +479,10 @@ describe('履歴のマージの性質', () => {
   test('カタログは最も新しい観測を残し、同時刻の観測が食い違えば complete を真にしない (古い観測や曖昧な観測で post.info の省略を成立させないため)。', () => {
     // 投稿 1 件に、時刻 1 か 2 の観測を 1〜4 件作る。各観測は共通の基準から 1 項目だけを変えるか、変えずに作り、
     // 同時刻で 1 項目だけ違う観測の組を多く生成する。変える項目は製品の観測で変わりうるもの
-    // (updatedDatetime、題名、公開日時、カバーと画像の有無、画像の ID、添付の元名、拡張子、size) である。
-    // 元名は全てのアセットで同じにして、画像の ID だけが違う観測を作る
+    // (updatedDatetime、題名、公開日時、カバーと画像の有無、画像の ID、添付の元名、拡張子、size) と、アセットの並びである。
+    // 元名は全てのアセットで同じにして、画像の ID だけが違う観測を作る。
+    // 値は「違うかどうか」が分かる 2 種類か 4 種類に絞る。文字列の正規化や時刻の粒度のような比べ方の細部は、
+    // この性質ではなく例示のテストが受け持つ
     const CHANGES = [
       'none',
       'revision',
@@ -457,6 +494,7 @@ describe('履歴のマージの性質', () => {
       'name',
       'extension',
       'size',
+      'order',
     ] as const;
     const observationsArb = fc.record({
       base: fc.record({
@@ -500,7 +538,9 @@ describe('履歴のマージの性質', () => {
               },
             ],
           };
-          return buildUpdate({ zipVariant: 0, catalog: [spec] }, at);
+          // 並びだけが違う観測は食い違いではない (内容の比較はアセットを identity 順に並べ替えてから行う)
+          const ordered = change === 'order' ? { ...spec, assets: [...spec.assets].reverse() } : spec;
+          return buildUpdate({ zipVariant: 0, catalog: [ordered] }, at);
         });
         // マージが差分を書き換えても期待値が一緒に変わらないよう、マージの前に複製しておく
         const inputs = structuredClone(updates.flatMap((update) => update.catalog ?? []));
@@ -602,7 +642,7 @@ describe('履歴のマージの性質', () => {
   test('世代が入れ替わらない投稿では、どれかの差分が本文を書けたと報告すれば bodyWritten が残る (添付だけを再試行した差分や同時刻の別の ZIP で、書けた本文を未保存に戻さないため)。', () => {
     // 世代が入れ替わる投稿で本文が落ちる例は、下の「到着順に依存する既知の挙動」で固定している
     fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: false, generations: SINGLE_GENERATION }), ({ reordered }) => {
+      fc.property(singleGenerationSequenceArb(), ({ reordered }) => {
         const history = applyAll(reordered);
         const postIds = new Set(reordered.flatMap((update) => (update.saved ?? []).map((input) => input.postId)));
         expect((history?.saved ?? []).map((post) => post.postId).sort()).toEqual([...postIds].sort());
@@ -622,7 +662,7 @@ describe('履歴のマージの性質', () => {
     // 別の世代に一度置き換えられると、その世代の新しい結果が消えることがあり、後から届いた古い written が残る。
     // その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
     fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: false, generations: SINGLE_GENERATION }), ({ reordered }) => {
+      fc.property(singleGenerationSequenceArb(), ({ reordered }) => {
         const history = applyAll(reordered);
         for (const post of history?.saved ?? []) {
           const records = savedInputs(reordered, post.postId).flatMap((input) => input.assets);
