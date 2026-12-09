@@ -294,7 +294,8 @@ function singleGenerationSequenceArb(): fc.Arbitrary<UpdateSequence> {
 const PROPERTY_RUNS = propertyRunsFromEnv(process.env.FBDL_PBT_RUNS, 1000);
 
 function propertyRunsFromEnv(value: string | undefined, fallback: number): number {
-  if (value === undefined || value === '') return fallback;
+  // 空の値は既定に戻さない。空の置換で上書きが消えたまま既定の回数で通るのを避ける
+  if (value === undefined) return fallback;
   const runs = Number(value);
   if (!Number.isSafeInteger(runs) || runs < 1) throw new Error(`FBDL_PBT_RUNS は 1 以上の整数です: ${value}`);
   return runs;
