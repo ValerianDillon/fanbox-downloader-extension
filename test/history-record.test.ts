@@ -851,7 +851,8 @@ describe('投稿ごとの世代の上限', () => {
     ];
 
     for (const sequence of sequences) {
-      const history = applyInOrder(sequence);
+      // 再送の前の値を凍結し、マージが渡した値を書き換えて同じ参照を返しても比較が通らないようにする
+      const history = deepFreeze(applyInOrder(sequence));
       const last = sequence[sequence.length - 1];
       expect(mergeCreatorHistory(history, last)).toEqual(history);
     }
@@ -916,6 +917,12 @@ describe('履歴レコードの復号', () => {
 
     for (const schemaVersion of [0, HISTORY_SCHEMA_VERSION + 1]) {
       expect({ schemaVersion, decoded: decodeCreatorHistory({ ...history, schemaVersion }, 'creator-1') }).toEqual({
+        schemaVersion,
+        decoded: null,
+      });
+      // 保存形式 1 の形をしていても、版番号が 1 でなければ形式 1 として移さない
+      const legacyShaped = { ...storedRichHistory(1), schemaVersion };
+      expect({ schemaVersion, decoded: decodeCreatorHistory(legacyShaped, 'creator-1') }).toEqual({
         schemaVersion,
         decoded: null,
       });
