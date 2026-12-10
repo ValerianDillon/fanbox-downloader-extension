@@ -4,6 +4,7 @@ import {
   type CatalogPost,
   type CreatorHistory,
   type CreatorHistoryUpdate,
+  compactSavedRecords,
   type HistoryAsset,
   type HistoryAssetKind,
   MAX_SAVED_GENERATIONS,
@@ -435,7 +436,12 @@ describe('履歴のマージの性質', () => {
           );
           const records = (history: CreatorHistory | null) =>
             byPostId(history?.saved ?? []).filter((record) => within.includes(record.postId));
-          expect(records(applyAll(reordered))).toEqual(records(applyAll(updates)));
+          const expected = records(applyAll(updates));
+          // 比べる記録が空のまま通らないよう、差分のある投稿の記録がそろっていることを先に確かめる
+          expect(expected.map((record) => record.postId)).toEqual(
+            within.filter((postId) => savedInputs(updates, postId).length > 0),
+          );
+          expect(records(applyAll(reordered))).toEqual(expected);
         },
       ),
       { numRuns: PROPERTY_RUNS },
@@ -498,6 +504,11 @@ describe('履歴のマージの性質', () => {
           for (const postId of POST_IDS) {
             if (generationCount(reordered, postId) > MAX_SAVED_GENERATIONS) continue;
             const actual = savedPostFor(history, postId);
+            // 差分のある投稿の記録が消えていれば、検査を飛ばさずに失敗させる
+            expect({ postId, present: actual !== undefined }).toEqual({
+              postId,
+              present: savedInputs(reordered, postId).length > 0,
+            });
             if (actual === undefined) continue;
             const winnerInputs = savedInputs(reordered, postId).filter(
               (input) => generationKey(input) === generationKey(actual),
@@ -532,6 +543,10 @@ describe('履歴のマージの性質', () => {
           const history = applyAll(reordered);
           for (const postId of POST_IDS) {
             const actual = savedPostFor(history, postId);
+            expect({ postId, present: actual !== undefined }).toEqual({
+              postId,
+              present: savedInputs(reordered, postId).length > 0,
+            });
             if (actual === undefined) continue;
             const sameVersion = savedInputs(reordered, postId)
               .filter((input) => input.archiveFormatVersion === actual.archiveFormatVersion)
@@ -612,6 +627,22 @@ describe('履歴のマージの性質', () => {
               expect({ postId: post.postId, asset, assigned }).toEqual({ postId: post.postId, asset, assigned: true });
             }
           }
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('保存実績の記録を縮めても、導いた保存実績は変わらない (容量の予算を超えた creator の記録を縮めても差分判定と凍結名を変えないため)。', () => {
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          if (history === null) throw new Error('差分を適用していません');
+          const compacted = compactSavedRecords(history);
+          expect(compacted.saved.every((record) => record.generations.length === 1)).toBe(true);
+          expect(savedPosts(compacted)).toEqual(savedPosts(history));
         },
       ),
       { numRuns: PROPERTY_RUNS },

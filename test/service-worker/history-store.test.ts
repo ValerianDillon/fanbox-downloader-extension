@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type CreatorHistory,
   type CreatorHistoryUpdate,
+  estimateEntryBytes,
   HISTORY_BUDGET_BYTES,
   HISTORY_KEY_PREFIX,
   HISTORY_SCHEMA_VERSION,
   historyKeyFor,
+  mergeCreatorHistory,
+  savedPostOf,
 } from '../../src/history-record';
 import { evict, type HistoryStorageArea, HistoryStore } from '../../src/service-worker/history-store';
 import { createFakeLocalStorage } from './fake-storage';
@@ -309,5 +313,72 @@ describe('履歴ストア', () => {
     await store.apply(makeUpdate('creator-1', 200, 'post-success'));
 
     expect((await store.read('creator-1'))?.catalog.map((post) => post.postId)).toEqual(['post-success']);
+  });
+
+  /** 投稿 2 件のそれぞれに、revision の違う 3 世代の保存実績を記録した差分の列 */
+  function multiGenerationUpdates(): CreatorHistoryUpdate[] {
+    return ['r1', 'r2', 'r3'].flatMap((revision, index) =>
+      ['post-1', 'post-2'].map((postId) => ({
+        creatorId: 'creator-1',
+        at: 100 + index,
+        saved: [
+          {
+            postId,
+            archiveDirectory: `${postId}-directory`,
+            revision,
+            archiveFormatVersion: 1,
+            savedAt: 100 + index,
+            bodyWritten: true,
+            assets: [
+              {
+                kind: 'image' as const,
+                assetId: `${postId}-${revision}`,
+                archiveName: `${revision}.png`,
+                outcome: 'written' as const,
+                zipName: `${revision}.zip`,
+                savedAt: 100 + index,
+              },
+            ],
+          },
+        ],
+      })),
+    );
+  }
+
+  test('書き込む creator 1 件で予算を超えるときは、保存実績を残る世代だけに縮めて書き、導いた保存実績は変えない (膨らんだ記録が storage の上限に当たって以後書けなくなるのを防ぐため)。', async () => {
+    const updates = multiGenerationUpdates();
+    const full = updates.reduce<CreatorHistory | null>((history, update) => mergeCreatorHistory(history, update), null);
+    if (full === null) throw new Error('差分を適用していません');
+    const [last, ...earlier] = [...updates].reverse();
+    const before = earlier
+      .reverse()
+      .reduce<CreatorHistory | null>((history, update) => mergeCreatorHistory(history, update), null);
+    const backing = new Map<string, unknown>([[historyKeyFor('creator-1'), before]]);
+    // 縮める前の大きさより 1 バイト小さい予算
+    const store = new HistoryStore(
+      createFakeLocalStorage(backing),
+      estimateEntryBytes(historyKeyFor('creator-1'), full) - 1,
+    );
+
+    await store.apply(last);
+    const stored = await store.read('creator-1');
+
+    expect(full.saved.map((record) => record.generations.length)).toEqual([3, 3]);
+    expect(stored?.saved.map((record) => record.generations.length)).toEqual([1, 1]);
+    expect(stored?.saved.map(savedPostOf)).toEqual(full.saved.map(savedPostOf));
+  });
+
+  test('書き込む creator 1 件が予算に収まるときは、保存実績を縮めない (世代ごとの記録による到着順への独立性を保つため)。', async () => {
+    const updates = multiGenerationUpdates();
+    const full = updates.reduce<CreatorHistory | null>((history, update) => mergeCreatorHistory(history, update), null);
+    const backing = new Map<string, unknown>();
+    const store = new HistoryStore(
+      createFakeLocalStorage(backing),
+      estimateEntryBytes(historyKeyFor('creator-1'), full),
+    );
+
+    for (const update of updates) await store.apply(update);
+
+    expect((await store.read('creator-1'))?.saved).toEqual(full?.saved);
   });
 });

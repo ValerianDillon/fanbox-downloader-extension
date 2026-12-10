@@ -212,12 +212,16 @@ export type RetainedName = {
  * 勝つ世代が決まるたびに負けた世代の結果を捨てることになり、同じ投稿に複数の世代の実績が
  * あると、どの記録がどの順で出会うかで保存実績が変わる。
  *
- * 配列は正規の並び (世代は順位の高い順、アセットと名前は identity 順) で持つ。
- * 同じ差分の集合からは、到着順によらず同じ値ができる。
+ * 配列は正規の並び (世代は順位の高い順、アセットは identity 順、退避した名前は採番規則のバージョンの
+ * 小さい順、次に identity 順) で持つ。世代の数が上限以下の投稿では、同じ差分の集合からは到着順によらず
+ * 同じ値ができる。
  */
 export type SavedPostRecord = {
   readonly postId: string;
-  /** 世代の鍵は一意。件数は `MAX_SAVED_GENERATIONS` 以下 */
+  /**
+   * 世代の鍵は一意。マージの後の件数は `MAX_SAVED_GENERATIONS` 以下 (復号した記録は上限を超えていても
+   * 読み、その投稿に次の保存実績が届いたときに上限まで減らす)
+   */
   readonly generations: readonly SavedGeneration[];
   /** (`archiveFormatVersion`, identity) は一意 */
   readonly retainedNames: readonly RetainedName[];
@@ -593,6 +597,23 @@ function recordOfUpdate({ postId, ...generation }: SavedGenerationUpdate): Saved
  * 旧規則のものが紛れる)。
  */
 export function savedPostOf(record: SavedPostRecord): SavedPost {
+  const { winner, carried } = survivingGeneration(record);
+  return {
+    postId: record.postId,
+    archiveDirectory: winner.archiveDirectory,
+    revision: winner.revision,
+    archiveFormatVersion: winner.archiveFormatVersion,
+    savedAt: winner.savedAt,
+    bodyWritten: winner.bodyWritten,
+    assets: byAssetIdentity([
+      ...winner.assets,
+      ...carried.map(({ archiveFormatVersion: _version, ...name }): SavedAsset => ({ ...name, outcome: 'name-only' })),
+    ]),
+  };
+}
+
+/** 残る世代と、その世代に `name-only` として加える名前 (退避した名前の形のまま) を求める */
+function survivingGeneration(record: SavedPostRecord): { winner: SavedGeneration; carried: RetainedName[] } {
   const [winner, ...others] = [...record.generations].sort(compareGenerationRank);
   if (winner === undefined) throw new Error(`保存実績の記録に世代がありません (${record.postId})`);
   const results = new Set(winner.assets.map(assetIdentity));
@@ -603,17 +624,25 @@ export function savedPostOf(record: SavedPostRecord): SavedPost {
       (name) => name.archiveFormatVersion === winner.archiveFormatVersion && !results.has(assetIdentity(name)),
     ),
   );
-  const carried = [...names.values()].map(
-    ({ archiveFormatVersion: _version, ...name }): SavedAsset => ({ ...name, outcome: 'name-only' }),
-  );
+  return { winner, carried: byRetainedNameKey([...names.values()]) };
+}
+
+/**
+ * 保存実績の記録を、導いた保存実績を変えない最小の形に縮める。
+ *
+ * 各投稿の記録を残る世代 1 つと、その世代に `name-only` として加える名前だけにする。
+ * `savedPostOf` の結果は縮める前と同じだが、その後に届く差分のマージは到着順に依存しうる
+ * (捨てた世代の結果と、残る世代と違うバージョンの名前を失うため)。
+ * 世代ごとの記録は最大で `MAX_SAVED_GENERATIONS` 倍の容量を使うので、1 つの creator の履歴だけで
+ * 容量の予算を超えるときに、保存形式 1 と同程度の大きさへ戻すために使う (`history-store.ts`)。
+ */
+export function compactSavedRecords(history: CreatorHistory): CreatorHistory {
   return {
-    postId: record.postId,
-    archiveDirectory: winner.archiveDirectory,
-    revision: winner.revision,
-    archiveFormatVersion: winner.archiveFormatVersion,
-    savedAt: winner.savedAt,
-    bodyWritten: winner.bodyWritten,
-    assets: byAssetIdentity([...winner.assets, ...carried]),
+    ...history,
+    saved: history.saved.map((record) => {
+      const { winner, carried } = survivingGeneration(record);
+      return { postId: record.postId, generations: [winner], retainedNames: carried };
+    }),
   };
 }
 

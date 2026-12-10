@@ -1,6 +1,7 @@
 import {
   type CreatorHistory,
   type CreatorHistoryUpdate,
+  compactSavedRecords,
   creatorIdFromHistoryKey,
   decodeCreatorHistory,
   estimateEntryBytes,
@@ -107,7 +108,12 @@ export class HistoryStore {
   private async applyLocked(update: CreatorHistoryUpdate): Promise<void> {
     const all = await this.area.get(null);
     const key = historyKeyFor(update.creatorId);
-    const merged = mergeCreatorHistory(decodeCreatorHistory(all[key], update.creatorId), update);
+    const full = mergeCreatorHistory(decodeCreatorHistory(all[key], update.creatorId), update);
+    // 世代ごとの記録は投稿ごとに最大で `MAX_SAVED_GENERATIONS` 倍の容量を使う。書き込む creator は
+    // `evict` で捨てないので、それ 1 件で予算を超えたまま膨らむと storage の実際の上限にも当たり、
+    // 以後その creator の書き込みが失敗し続ける。そのときだけ、導いた保存実績を変えない最小の形に縮める
+    // (その後に届く差分のマージが到着順に依存しうることは受け入れる)
+    const merged = estimateEntryBytes(key, full) > this.budgetBytes ? compactSavedRecords(full) : full;
     const entries: StoredEntry[] = [];
     for (const [storedKey, value] of Object.entries(all)) {
       // 履歴の接頭辞を持つキーはすべて数える。creatorId として読めないキー
@@ -153,7 +159,8 @@ export class HistoryStore {
  *
  * 今まさに書こうとしている creator (`protected`) は捨てない。捨てるとその書き込みが無意味になる。
  * それ 1 件で上限を超える場合は、超えたまま書く (`chrome.storage.local` の実際の上限は
- * `HISTORY_BUDGET_BYTES` より大きく取ってあるので、そこで直ちに失敗はしない)。
+ * `HISTORY_BUDGET_BYTES` より大きく取ってあるので、そこで直ちに失敗はしない。`HistoryStore` は
+ * その前に、書き込む creator の保存実績を `compactSavedRecords` で縮めている)。
  * @param entries 保存済みの全エントリ (`protectedKey` の分は更新後の値であること)
  * @param protectedKey 捨ててはいけないキー
  * @param budgetBytes 許す合計バイト数

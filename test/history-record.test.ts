@@ -464,6 +464,38 @@ describe('履歴のマージ', () => {
     expect(decodeCreatorHistory(JSON.parse(JSON.stringify(renamed)), 'creator-1')).not.toBeNull();
   });
 
+  test('古い世代の中だけで衝突し、導いた名前の組に現れない凍結名は読める (allocator に渡らない名前で履歴ごと捨てないため)。', () => {
+    const base = storedRichHistory(2);
+    const generation = (revision: string, savedAt: number, names: [string, string]) => ({
+      archiveDirectory: 'post-1-directory',
+      revision,
+      archiveFormatVersion: 1,
+      savedAt,
+      bodyWritten: true,
+      assets: [
+        { ...makeSavedAsset('x', 'written', savedAt), archiveName: names[0] },
+        { ...makeSavedAsset('y', 'written', savedAt), archiveName: names[1] },
+      ],
+    });
+    const stored = {
+      ...base,
+      saved: [
+        {
+          postId: 'post-1',
+          generations: [generation('r2', 200, ['one.png', 'two.png']), generation('r1', 100, ['same.png', 'SAME.PNG'])],
+          retainedNames: [],
+        },
+      ],
+    };
+
+    const decoded = decodeCreatorHistory(stored, 'creator-1');
+
+    expect(decoded === null ? null : viewOf(decoded)[0].assets.map((asset) => asset.archiveName)).toEqual([
+      'one.png',
+      'two.png',
+    ]);
+  });
+
   test('同じ世代で保存時刻と結果が同じ記録は、archive 名を UTF-16 の符号単位の順で比べて小さい方を残す (実行環境のロケールで残る名前が変わらないため)。', () => {
     const upper = makeSavedPost('post-1', [
       { ...makeSavedAsset('asset-1', 'written'), archiveName: 'Z.png', zipName: 'a.zip' },
@@ -909,6 +941,7 @@ describe('履歴レコードの復号', () => {
       duplicateGeneration: { ...record, generations: [generation, { ...generation, savedAt: 1 }] },
       duplicateRetainedName: { ...record, retainedNames: [name, { ...name, archiveName: 'other.png' }] },
       retainedNameWithoutOutcome: { ...record, retainedNames: [nameWithoutOutcome] },
+      missingRetainedNames: { postId: record.postId, generations: record.generations },
     };
 
     // 壊していない記録は読める (どの拒否も、記録の他の部分の誤りによらないことを確かめる)
@@ -1278,7 +1311,11 @@ describe('差分とメッセージの復号', () => {
   test('正常な差分は同じ内容へ復号でき historyApply として受け付ける (通常の書き込み経路を塞がないため)。', () => {
     const update = makeUpdate({
       catalog: [makeCatalogPost('post-1')],
-      saved: [makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written'), makeSavedAsset('asset-2', 'failed')])],
+      saved: [
+        makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written'), makeSavedAsset('asset-2', 'failed')]),
+        // 本文を含めなかった保存は bodyWritten: false のまま届く
+        makeSavedPost('post-2', [makeSavedAsset('asset-3', 'written')], { bodyWritten: false }),
+      ],
       scan: makeScan(),
     });
 
