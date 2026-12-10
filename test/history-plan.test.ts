@@ -9,7 +9,13 @@ import {
   isPostSavedForSelection,
   prepareHistoryPlan,
 } from '../src/content/history-plan';
-import type { CatalogPost, CreatorHistory, SavedAsset, SavedPost } from '../src/history-record';
+import type {
+  CatalogPost,
+  CreatorHistory,
+  SavedGenerationUpdate,
+  SavedPostRecord,
+  SavedResult,
+} from '../src/history-record';
 import { HISTORY_SCHEMA_VERSION } from '../src/history-record';
 
 const utils = new DownloadUtils();
@@ -28,7 +34,7 @@ function makeCatalog(overrides: Partial<CatalogPost> = {}): CatalogPost {
   };
 }
 
-function makeSavedAsset(overrides: Partial<SavedAsset> = {}): SavedAsset {
+function makeSavedAsset(overrides: Partial<SavedResult> = {}): SavedResult {
   return {
     kind: 'image',
     assetId: 'a1',
@@ -40,8 +46,9 @@ function makeSavedAsset(overrides: Partial<SavedAsset> = {}): SavedAsset {
   };
 }
 
-function makeSaved(overrides: Partial<SavedPost> = {}): SavedPost {
-  return {
+/** 世代が 1 つの保存実績の記録 */
+function makeSaved(overrides: Partial<SavedGenerationUpdate> = {}): SavedPostRecord {
+  const { postId, ...generation }: SavedGenerationUpdate = {
     postId: 'p1',
     archiveDirectory: 'タイトル [p1]',
     revision: REVISION,
@@ -51,6 +58,7 @@ function makeSaved(overrides: Partial<SavedPost> = {}): SavedPost {
     assets: [makeSavedAsset()],
     ...overrides,
   };
+  return { postId, generations: [generation], retainedNames: [] };
 }
 
 function makeHistory(overrides: Partial<CreatorHistory> = {}): CreatorHistory {
@@ -71,6 +79,37 @@ describe('凍結名の組み立て', () => {
 
     expect(frozen.postDirectories.get('p1')).toBe('タイトル [p1]');
     expect(frozen.assetNames.get('p1')?.get('image:a1')).toBe('001.png');
+  });
+
+  test('残る世代が持たないアセットにも、他の世代と退避した名前の name-only の名前を渡す (編集の回に選ばなかったアセットを次に選んだとき採番し直さないため)。', () => {
+    const current = makeSaved({ savedAt: 300 }).generations[0];
+    const older = {
+      ...makeSaved({
+        revision: 'older',
+        savedAt: 200,
+        assets: [makeSavedAsset({ assetId: 'a2', archiveName: '002.png' })],
+      }).generations[0],
+    };
+    const retained = {
+      kind: 'image' as const,
+      assetId: 'a3',
+      archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
+      archiveName: '003.png',
+      zipName: 'old.zip',
+      savedAt: 100,
+      outcome: 'written' as const,
+    };
+    const history = makeHistory({
+      saved: [{ postId: 'p1', generations: [current, older], retainedNames: [retained] }],
+    });
+
+    const names = buildFrozenArchiveNames(history).assetNames.get('p1');
+
+    expect(names === undefined ? undefined : Object.fromEntries(names)).toEqual({
+      'image:a1': '001.png',
+      'image:a2': '002.png',
+      'image:a3': '003.png',
+    });
   });
 
   test('カバーは sentinel の鍵で渡す (投稿に高々一つなので assetId を持たないため)。', () => {

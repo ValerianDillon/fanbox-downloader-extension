@@ -90,22 +90,27 @@ const HISTORY: CreatorHistory = {
   saved: [
     {
       postId: POST_STUB.id,
-      archiveDirectory: `${POST_STUB.title} [${POST_STUB.id}]`,
-      revision: POST_STUB.updatedDatetime,
-      archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
-      savedAt: 2,
-      bodyWritten: true,
-      assets: [
+      generations: [
         {
-          kind: 'image',
-          assetId: 'img-1',
-          archiveName: '002.png',
-          outcome: 'written',
-          zipName: 'out.zip',
+          archiveDirectory: `${POST_STUB.title} [${POST_STUB.id}]`,
+          revision: POST_STUB.updatedDatetime,
+          archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
           savedAt: 2,
+          bodyWritten: true,
+          assets: [
+            { kind: 'cover', archiveName: '001.jpg', outcome: 'written', zipName: 'out.zip', savedAt: 2 },
+            {
+              kind: 'image',
+              assetId: 'img-1',
+              archiveName: '002.png',
+              outcome: 'written',
+              zipName: 'out.zip',
+              savedAt: 2,
+            },
+          ],
         },
-        { kind: 'cover', archiveName: '001.jpg', outcome: 'written', zipName: 'out.zip', savedAt: 2 },
       ],
+      retainedNames: [],
     },
   ],
   scan: null,
@@ -204,7 +209,7 @@ describe('collect', () => {
     );
 
     const json = JSON.parse(result.downloadObject.stringify());
-    expect(json.posts[0].encodedName).toBe(HISTORY.saved[0].archiveDirectory);
+    expect(json.posts[0].encodedName).toBe(HISTORY.saved[0].generations[0].archiveDirectory);
   });
 
   test('一覧の updatedDatetime が変わっていれば履歴があっても取得する (編集された投稿を飛ばさないため)', async () => {
