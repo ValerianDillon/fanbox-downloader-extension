@@ -988,7 +988,7 @@ export function decodeCreatorHistory(value: unknown, expectedCreatorId: string):
   const catalog = decodeArray(value.catalog, decodeCatalogPost);
   const saved =
     value.schemaVersion === LEGACY_HISTORY_SCHEMA_VERSION
-      ? // 保存形式 1 を書いたバージョンの拡張は常に本文を保存していたので、`bodyWritten` の無い記録は保存済みとして移す
+      ? // `bodyWritten` の無い保存形式 1 の記録を書いたバージョンの拡張は常に本文を保存していたので、保存済みとして移す
         decodeArray(value.saved, (item) => decodeSavedPost(item, true))?.map(recordOfLegacySavedPost)
       : decodeArray(value.saved, decodeSavedPostRecord);
   if (catalog === null || saved === null || saved === undefined) return null;

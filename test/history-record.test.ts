@@ -840,6 +840,22 @@ describe('投稿ごとの世代の上限', () => {
       'old',
     ]);
   });
+
+  test('上限で捨てた世代が上位に戻った後に同じ差分を再送しても、記録は変わらない (service worker が応答前に止まって再送されても履歴が揺れないため)。', () => {
+    const written = generationUpdate('old', 100, [{ assetId: 'x' }]);
+    const failed = generationUpdate('old', 150, [{ assetId: 'x', outcome: 'failed' }]);
+    const latest = generationUpdate('old', 600);
+    const sequences = [
+      [written, failed, ...newerGenerations, latest],
+      [failed, ...newerGenerations, latest, written],
+    ];
+
+    for (const sequence of sequences) {
+      const history = applyInOrder(sequence);
+      const last = sequence[sequence.length - 1];
+      expect(mergeCreatorHistory(history, last)).toEqual(history);
+    }
+  });
 });
 
 type StoredValue = Record<string, unknown> & { saved: Record<string, unknown>[] };
@@ -943,6 +959,35 @@ describe('履歴レコードの復号', () => {
     ]);
     expect(decoded === null ? null : viewOf(decoded)).toEqual([
       { ...legacyPost, assets: [legacyPost.assets[2], legacyPost.assets[1], legacyPost.assets[0]] },
+    ]);
+  });
+
+  test('保存形式 2 の退避した名前は outcome を保ったまま復号する (同時刻の名前の候補を選ぶ順が outcome で決まるため)。', () => {
+    const stored = storedRichHistory(2);
+    const retained = (assetId: string, outcome: string) => ({
+      kind: 'image',
+      assetId,
+      archiveFormatVersion: 1,
+      archiveName: `${assetId}.png`,
+      zipName: 'old.zip',
+      savedAt: 50,
+      outcome,
+    });
+    stored.saved[0] = {
+      ...stored.saved[0],
+      retainedNames: [
+        retained('retained-failed', 'failed'),
+        retained('retained-name-only', 'name-only'),
+        retained('retained-written', 'written'),
+      ],
+    };
+
+    const decoded = decodeCreatorHistory(stored, 'creator-1');
+
+    expect(decoded?.saved[0].retainedNames.map((name) => [name.assetId, name.outcome])).toEqual([
+      ['retained-failed', 'failed'],
+      ['retained-name-only', 'name-only'],
+      ['retained-written', 'written'],
     ]);
   });
 
