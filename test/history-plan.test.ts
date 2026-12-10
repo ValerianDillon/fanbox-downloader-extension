@@ -9,7 +9,13 @@ import {
   isPostSavedForSelection,
   prepareHistoryPlan,
 } from '../src/content/history-plan';
-import type { CatalogPost, CreatorHistory, SavedAsset, SavedPost } from '../src/history-record';
+import type {
+  CatalogPost,
+  CreatorHistory,
+  SavedGenerationUpdate,
+  SavedPostRecord,
+  SavedResult,
+} from '../src/history-record';
 import { HISTORY_SCHEMA_VERSION } from '../src/history-record';
 
 const utils = new DownloadUtils();
@@ -28,7 +34,7 @@ function makeCatalog(overrides: Partial<CatalogPost> = {}): CatalogPost {
   };
 }
 
-function makeSavedAsset(overrides: Partial<SavedAsset> = {}): SavedAsset {
+function makeSavedAsset(overrides: Partial<SavedResult> = {}): SavedResult {
   return {
     kind: 'image',
     assetId: 'a1',
@@ -40,8 +46,9 @@ function makeSavedAsset(overrides: Partial<SavedAsset> = {}): SavedAsset {
   };
 }
 
-function makeSaved(overrides: Partial<SavedPost> = {}): SavedPost {
-  return {
+/** 世代が 1 つの保存実績の記録 */
+function makeSaved(overrides: Partial<SavedGenerationUpdate> = {}): SavedPostRecord {
+  const { postId, ...generation }: SavedGenerationUpdate = {
     postId: 'p1',
     archiveDirectory: 'タイトル [p1]',
     revision: REVISION,
@@ -51,6 +58,7 @@ function makeSaved(overrides: Partial<SavedPost> = {}): SavedPost {
     assets: [makeSavedAsset()],
     ...overrides,
   };
+  return { postId, generations: [generation], retainedNames: [] };
 }
 
 function makeHistory(overrides: Partial<CreatorHistory> = {}): CreatorHistory {

@@ -1,5 +1,5 @@
 import { assetKeyToString, type DownloadUtils, type PostSummary } from 'download-helper/download-helper';
-import type { CreatorHistory, SavedPost } from '../history-record';
+import { type CreatorHistory, findSavedPost, type SavedPost, savedPostOf } from '../history-record';
 import { ARCHIVE_FORMAT_VERSION, createPostIdArchivePathAllocator, type FrozenArchiveNames } from './archive-path';
 
 /**
@@ -22,7 +22,7 @@ import { ARCHIVE_FORMAT_VERSION, createPostIdArchivePathAllocator, type FrozenAr
 export function buildFrozenArchiveNames(history: CreatorHistory): FrozenArchiveNames {
   const postDirectories = new Map<string, string>();
   const assetNames = new Map<string, Map<string, string>>();
-  for (const post of history.saved) {
+  for (const post of history.saved.map(savedPostOf)) {
     if (post.archiveFormatVersion !== ARCHIVE_FORMAT_VERSION) continue;
     postDirectories.set(post.postId, post.archiveDirectory);
     const names = new Map<string, string>();
@@ -96,7 +96,7 @@ export function canSkipPostInfo(
   const catalog = history.catalog.find((post) => post.postId === postId);
   if (catalog === undefined || !catalog.complete) return false;
   if (catalog.updatedDatetime !== listedUpdatedDatetime) return false;
-  const saved = history.saved.find((post) => post.postId === postId);
+  const saved = findSavedPost(history, postId);
   if (saved === undefined || saved.archiveFormatVersion !== ARCHIVE_FORMAT_VERSION) return false;
   if (saved.revision !== listedUpdatedDatetime) return false;
   return catalog.assets.every((asset) => hasWrittenRecord(saved, asset.kind, asset.assetId));
@@ -125,7 +125,7 @@ export function isPostSavedForSelection(
   if (!hasPayload || history === null || listedUpdatedDatetime === null) return false;
   const catalog = history.catalog.find((item) => item.postId === post.postId);
   if (catalog === undefined || !catalog.complete || catalog.updatedDatetime !== listedUpdatedDatetime) return false;
-  const saved = history.saved.find((item) => item.postId === post.postId);
+  const saved = findSavedPost(history, post.postId);
   if (
     saved === undefined ||
     saved.archiveFormatVersion !== ARCHIVE_FORMAT_VERSION ||

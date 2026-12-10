@@ -14,10 +14,19 @@ import { describeUnusableSegment, toCollisionKey } from './archive-name-rules';
 /**
  * 保存形式の版。互換性のない変更のたびに上げる。
  *
- * 読み出しで一致しなければ履歴を「無い」ものとして扱う。古い形を読もうとして誤った差分判定を
+ * 読み出しでこれとも `LEGACY_HISTORY_SCHEMA_VERSION` とも一致しなければ履歴を「無い」ものとして扱う。
+ * 知らない形を読もうとして誤った差分判定を
  * するより、再ダウンロードになる方 (安全側) に倒す。
  */
-export const HISTORY_SCHEMA_VERSION = 1;
+export const HISTORY_SCHEMA_VERSION = 2;
+
+/**
+ * 読み込んで今の形式へ移す、古い保存形式。
+ *
+ * 保存形式 1 は投稿ごとに 1 世代の実績 (`SavedPost`) を持っていた。捨てると全ての利用者の
+ * 保存実績と凍結名が失われ、次のダウンロードで全投稿を取り直して archive 名を採番し直すことになる。
+ */
+const LEGACY_HISTORY_SCHEMA_VERSION = 1;
 
 /**
  * creator ごとのレコードのキー接頭辞。
@@ -110,8 +119,8 @@ export type CatalogPost = {
  * 記録する側は archive 名を持たない (共有層の manifest は除外したアセットに archive 名を付けない)
  * ため、名前が省略できる変種を足すことになり、凍結名の組み立てと衝突検査が複雑になる。
  *
- * `name-only` は**割り当て済みの名前だけが残っている**状態である。投稿が編集されて世代が
- * 変わったとき、新しい世代に現れなかったアセットの実績はここへ落とす。
+ * `name-only` は**割り当て済みの名前だけが残っている**状態である。残る世代が結果を持たない
+ * アセットに、他の世代で割り当てた名前をこの状態で加える (`savedPostOf`)。世代の記録には現れない。
  * 「保存できたか」は世代ごとの状態だが、**一度割り当てた archive 名は世代をまたいで保つ**
  * 必要がある (変えると過去の ZIP と同じアセットを同定できなくなる)。
  * `written` ではないので省略条件は満たさない。
@@ -138,7 +147,94 @@ export type SavedAsset = {
   readonly savedAt: number;
 };
 
-/** 保存実績の投稿 1 件 */
+/** 世代の記録が持つアセット 1 件の結果。名前だけの記録は世代の記録に入らない */
+export type SavedResult = SavedAsset & { readonly outcome: 'written' | 'failed' };
+
+/**
+ * 世代ごとの記録。同じ世代の 1 回以上の ZIP の書き込みを、同じ世代の規則でマージしたもの。
+ *
+ * 世代は `revision`・`archiveFormatVersion`・`archiveDirectory` の組で決まる (`generationKey`)。
+ */
+export type SavedGeneration = {
+  /** 投稿ディレクトリ名。凍結名として次回の allocator に渡す */
+  readonly archiveDirectory: string;
+  /**
+   * 保存した時点の `updatedDatetime`。
+   * これが今回の一覧の値と違えば投稿が編集されているので、過去の保存実績は使えない。
+   */
+  readonly revision: string | null;
+  /** 保存した時点の `ARCHIVE_FORMAT_VERSION`。違えば過去の ZIP は別の場所に入っている */
+  readonly archiveFormatVersion: number;
+  /**
+   * この世代の ZIP の書き込みを終えた時刻 (epoch ms) のうち最も新しいもの。
+   *
+   * アセット側の `savedAt` の最大値では代用できない。**本文だけの投稿はアセットを 1 つも
+   * 持たない**ので、最大値が常に 0 になり世代の新旧を比べられなくなる (編集後の実績が
+   * 古い実績を更新できず、その投稿の差分判定が永久に成立しない)。
+   */
+  readonly savedAt: number;
+  /** この世代の投稿本文 (`index.html`) を書き終えたか。同じ世代の差分の論理和 */
+  readonly bodyWritten: boolean;
+  readonly assets: readonly SavedResult[];
+};
+
+/** content script が送る保存実績の投稿 1 件。1 回の ZIP の書き込みで、1 つの世代に属する */
+export type SavedGenerationUpdate = SavedGeneration & { readonly postId: string };
+
+/**
+ * 上限で捨てた世代から退避した、割り当て済みの名前。
+ *
+ * **一度割り当てた archive 名は世代をまたいで保つ**ので、世代の記録を捨てても名前は捨てない。
+ * 採番規則のバージョンごとに持つのは、前の規則で決めた名前を新しい規則の世代に混ぜないため。
+ */
+export type RetainedName = {
+  readonly kind: HistoryAssetKind;
+  /** cover は持たない */
+  readonly assetId?: string;
+  /** この名前を割り当てた世代の `ARCHIVE_FORMAT_VERSION` */
+  readonly archiveFormatVersion: number;
+  readonly archiveName: string;
+  /** この名前を割り当てた ZIP のファイル名 */
+  readonly zipName: string;
+  /** この名前を割り当てた ZIP の書き込みを終えた時刻 (epoch ms) */
+  readonly savedAt: number;
+  /**
+   * 元の記録の結果。**記録の順 (`compareRecords`) を退避の後も同じに保つためだけに持つ。**
+   * 退避した名前は `written` でも保存済みとは扱わない (残る世代に `name-only` として加える)。
+   */
+  readonly outcome: SavedAssetOutcome;
+};
+
+/**
+ * 投稿ごとの保存実績の記録。
+ *
+ * **世代ごとに記録を持ち、残る世代はそこから導く** (`savedPostOf`)。1 世代しか持たないと、
+ * 勝つ世代が決まるたびに負けた世代の結果を捨てることになり、同じ投稿に複数の世代の実績が
+ * あると、どの記録がどの順で出会うかで保存実績が変わる。
+ *
+ * 配列は正規の並び (世代は順位の高い順、アセットと名前は identity 順) で持つ。
+ * 同じ差分の集合からは、到着順によらず同じ値ができる。
+ */
+export type SavedPostRecord = {
+  readonly postId: string;
+  /** 世代の鍵は一意。件数は `MAX_SAVED_GENERATIONS` 以下 */
+  readonly generations: readonly SavedGeneration[];
+  /** (`archiveFormatVersion`, identity) は一意 */
+  readonly retainedNames: readonly RetainedName[];
+};
+
+/**
+ * 投稿ごとに残す世代の数の上限。
+ *
+ * 順位の上位からこの数だけ残し、それより下の世代は結果を捨てて名前だけを退避する。
+ * 残る世代 (順位の最上位) は捨てられない。上限で捨てた世代に後から差分が届いて上位に戻ると、
+ * 捨てた時点までのその世代の結果は名前としてしか残らない (到着順に依存する唯一の経路)。
+ * それが起きるのは、1 つのタブを開いたまま同じ投稿の編集と保存がこの数だけ繰り返された後に、
+ * そのタブがその投稿を保存したときである。
+ */
+export const MAX_SAVED_GENERATIONS = 4;
+
+/** 消費側が使う、残る世代の保存実績。`SavedPostRecord` から導き、保存しない */
 export type SavedPost = {
   readonly postId: string;
   /** 投稿ディレクトリ名。凍結名として次回の allocator に渡す */
@@ -150,17 +246,11 @@ export type SavedPost = {
   readonly revision: string | null;
   /** 保存した時点の `ARCHIVE_FORMAT_VERSION`。違えば過去の ZIP は別の場所に入っている */
   readonly archiveFormatVersion: number;
-  /**
-   * この実績を出した ZIP の書き込みを終えた時刻 (epoch ms)。
-   *
-   * アセット側の `savedAt` の最大値では代用できない。**本文だけの投稿はアセットを 1 つも
-   * 持たない**ので、最大値が常に 0 になり世代の新旧を比べられなくなる (編集後の実績が
-   * 古い実績を更新できず、その投稿の差分判定が永久に成立しない)。
-   * 作るときは同じ ZIP の全アセットと同じ値を入れるので、アセット側と食い違わない。
-   */
+  /** 残る世代の `SavedGeneration.savedAt` */
   readonly savedAt: number;
-  /** この世代の投稿本文 (`index.html`) を書き終えたか。 */
+  /** 残る世代の投稿本文 (`index.html`) を書き終えたか */
   readonly bodyWritten: boolean;
+  /** 残る世代の結果と、他の世代から加えた `name-only` の名前。identity 順 */
   readonly assets: readonly SavedAsset[];
 };
 
@@ -188,7 +278,7 @@ export type CreatorHistory = {
   /** LRU 破棄の順序に使う */
   readonly lastUsedAt: number;
   readonly catalog: readonly CatalogPost[];
-  readonly saved: readonly SavedPost[];
+  readonly saved: readonly SavedPostRecord[];
   readonly scan: ScanRecord | null;
 };
 
@@ -205,8 +295,8 @@ export type CreatorHistoryUpdate = {
   readonly at: number;
   /** postId 単位で upsert する */
   readonly catalog?: readonly CatalogPost[];
-  /** postId 単位で upsert する (revision・版・投稿ディレクトリが一致すればアセットをマージ、違えば置換) */
-  readonly saved?: readonly SavedPost[];
+  /** postId 単位で upsert する (同じ世代の記録があればマージし、無ければ世代の記録を足す) */
+  readonly saved?: readonly SavedGenerationUpdate[];
   /** より新しい `scannedAt` のときだけ置き換える */
   readonly scan?: ScanRecord;
 };
@@ -323,69 +413,211 @@ function upsertByPostId<T extends { readonly postId: string }>(
 }
 
 /**
- * 2 つの保存実績が同じ投稿の同じ状態を指しているか。
- *
- * revision (= 保存時の `updatedDatetime`)・`ARCHIVE_FORMAT_VERSION`・投稿ディレクトリ名が
+ * 世代の鍵。revision (= 保存時の `updatedDatetime`)・`ARCHIVE_FORMAT_VERSION`・投稿ディレクトリ名が
  * すべて一致するときだけ同じ世代とみなす。
  *
  * **`revision` が `null` 同士は同じ世代とみなす。** `null` は「更新時刻を取得できなかった」で、
- * 同じ状態であるとは言えない。それでもマージするのは、置換にすると単一投稿モードの保存が
- * 過去に割り当てた凍結名を消してしまうためである。誤った省略には繋がらない —
- * 省略は `saved.revision` が今回の一覧の値 (非 null) と一致することを要求するので、
- * `null` の実績はどう積んでも省略を成立させない。
+ * 同じ状態であるとは言えない。それでもマージするのは、別の世代にすると `null` の世代が
+ * 保存のたびに増え、単一投稿モードの保存が過去に割り当てた凍結名を使い分けられなくなるためである。
+ * 誤った省略には繋がらない — 省略は `saved.revision` が今回の一覧の値 (非 null) と一致することを
+ * 要求するので、`null` の実績はどう積んでも省略を成立させない。
  */
-function isSameGeneration(existing: SavedPost, next: SavedPost): boolean {
-  return (
-    existing.revision === next.revision &&
-    existing.archiveFormatVersion === next.archiveFormatVersion &&
-    existing.archiveDirectory === next.archiveDirectory
-  );
+function generationKey(generation: SavedGeneration): string {
+  return JSON.stringify([generation.revision, generation.archiveFormatVersion, generation.archiveDirectory]);
+}
+
+/** UTF-16 の符号単位の順で比べる。`localeCompare` は実行環境のロケールで順が変わる */
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
- * 世代の違う 2 つの実績から、残す方と捨てる方を決める。
+ * 世代の順位を比べる。`a` の方が上なら負を返す。全順序であり、別の世代どうしで 0 を返さない。
  *
- * `revision` の分かっている方を優先する。`null` は「更新時刻を取得できなかった」で、
- * 突き合わせに使えない (省略は非 `null` の一致を要求する)。
- * どちらも分かっている・どちらも `null` なら新しい方を採る。同値では既存を残す —
- * `>=` にすると、同じミリ秒に終わった別世代の古い差分を再送しただけで実績が入れ替わる。
+ * 1. `revision` の分かっている世代が `null` の世代より上。`null` は「更新時刻を取得できなかった」で、
+ *    突き合わせに使えない (省略は非 `null` の一致を要求する)。これを新しい方として採ると、
+ *    過去に割り当てた凍結名と保存実績が残る世代から外れる
+ * 2. `savedAt` の新しい世代が上
+ * 3. 以降は `savedAt` が同じ別の世代を到着順によらず決めるための規則である。採番規則のバージョンの
+ *    大きい世代を上にするのは、現行の規則の名前の方が次の差分判定で使えるためである
+ *    (`buildFrozenArchiveNames` は現行と違うバージョンの投稿を凍結名に使わない)。
+ *    revision とディレクトリ名は、決まった順であることだけを使う
  */
-function pickGeneration(existing: SavedPost, next: SavedPost): [winner: SavedPost, loser: SavedPost] {
-  if (existing.revision !== null && next.revision === null) return [existing, next];
-  if (existing.revision === null && next.revision !== null) return [next, existing];
-  return next.savedAt > existing.savedAt ? [next, existing] : [existing, next];
+function compareGenerationRank(a: SavedGeneration, b: SavedGeneration): number {
+  if ((a.revision === null) !== (b.revision === null)) return a.revision === null ? 1 : -1;
+  if (a.savedAt !== b.savedAt) return b.savedAt - a.savedAt;
+  if (a.archiveFormatVersion !== b.archiveFormatVersion) return b.archiveFormatVersion - a.archiveFormatVersion;
+  if (a.revision !== b.revision) return compareStrings(b.revision ?? '', a.revision ?? '');
+  return compareStrings(b.archiveDirectory, a.archiveDirectory);
+}
+
+const OUTCOME_ORDER: Readonly<Record<SavedAssetOutcome, number>> = { failed: 0, written: 1, 'name-only': 2 };
+
+type RecordOrderKey = {
+  readonly archiveName: string;
+  readonly zipName: string;
+  readonly savedAt: number;
+  readonly outcome: SavedAssetOutcome;
+};
+
+/**
+ * 同じアセットの記録の順 (全順序)。`a` を残すなら負を返す。
+ *
+ * 1. `savedAt` の新しい記録 (遅れて届いた古い差分で新しい結果を巻き戻さない)
+ * 2. 同時刻なら `failed`、`written`、`name-only` の順 (書けたと確認できない方を残す)
+ * 3. 結果も同じなら archiveName、次に zipName の小さい記録 (同時刻の別の書き込みを到着順で決めない)
+ *
+ * **世代の中の結果、退避した名前、残る世代へ加える名前の候補の 3 か所でこの順を使う。**
+ * どこでも「範囲の中で最も先の記録」を選ぶので、世代の中で選んでから退避しても、全ての記録から
+ * 一度に選んでも同じ記録になる。決め方が場所ごとに違うと、上限で世代を捨てた時機によって
+ * 退避した名前が変わる (到着順に依存する)。
+ */
+function compareRecords(a: RecordOrderKey, b: RecordOrderKey): number {
+  if (a.savedAt !== b.savedAt) return b.savedAt - a.savedAt;
+  if (a.outcome !== b.outcome) return OUTCOME_ORDER[a.outcome] - OUTCOME_ORDER[b.outcome];
+  return compareStrings(a.archiveName, b.archiveName) || compareStrings(a.zipName, b.zipName);
 }
 
 /**
- * 残す実績へ、捨てる方にしか無いアセットの**名前だけ**を引き継ぐ。
+ * 同じ世代の同じアセットの結果が 2 つあるとき、記録の順で先の方を残す。
  *
- * 「保存できたか」は世代ごとの状態だが、**一度割り当てた archive 名は世代をまたいで保つ**。
- * 引き継がないと、投稿が編集された回に選ばなかったアセットの名前が失われ、次に選んだときに
- * 編集後の元名から採番し直される (過去の ZIP と同じアセットを同定できなくなる)。
- *
- * 引き継いだ側は `name-only` にする。前の世代で書けたことは、今の世代で書けたことを意味しない。
- * `zipName` と `savedAt` はその名前を割り当てた実行のものを残す (事実と食い違わせない)。
+ * `written` から `failed` へ落ちる向きも許す — 履歴が欠けて再ダウンロードになるのは安全側だからである。
+ * 同じミリ秒に 2 つの ZIP が同じアセットを書くのは 2 つのタブが同時に終わったときに限られ、
+ * どちらも事実なので、どちらを残しても書けていないものを書けたとは主張しない。
  */
-function carryOverNames(loser: SavedPost, winner: SavedPost): SavedPost {
-  // 採番規則が変わっていれば引き継がない。前の規則で決めた名前を新しい規則の記録に混ぜると、
-  // `buildFrozenArchiveNames` が版で選り分けたつもりの名前に旧規則のものが紛れる
-  if (loser.archiveFormatVersion !== winner.archiveFormatVersion) return winner;
-  const byIdentity = new Map(winner.assets.map((asset) => [assetIdentity(asset), asset]));
-  let changed = false;
-  for (const asset of loser.assets) {
+function preferResult(a: SavedResult, b: SavedResult): SavedResult {
+  return compareRecords(a, b) <= 0 ? a : b;
+}
+
+function byAssetIdentity<T extends { readonly kind: HistoryAssetKind; readonly assetId?: string }>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort((a, b) => compareStrings(assetIdentity(a), assetIdentity(b)));
+}
+
+/** 退避した名前を同定する鍵。採番規則のバージョンごとに持つ */
+function retainedNameKey(name: RetainedName): string {
+  return JSON.stringify([name.archiveFormatVersion, assetIdentity(name)]);
+}
+
+function byRetainedNameKey(names: readonly RetainedName[]): RetainedName[] {
+  return [...names].sort((a, b) => compareStrings(retainedNameKey(a), retainedNameKey(b)));
+}
+
+/**
+ * 同じ世代の記録を統合する。可換・結合的・冪等なので、同じ世代の差分は到着順によらず同じ記録になる。
+ *
+ * 前回失敗した対象だけを再試行したときに、前回成功した対象の実績を失わないため、
+ * アセットごとにマージする。本文は論理和にする (添付だけを再試行した差分で、過去に書けた本文を
+ * 未保存へ戻さない)。時刻は新しい方を採る (古い差分の再送で時刻が巻き戻ると、別の世代との順位が狂う)。
+ */
+function mergeGeneration(a: SavedGeneration, b: SavedGeneration): SavedGeneration {
+  const byIdentity = new Map(a.assets.map((asset) => [assetIdentity(asset), asset]));
+  for (const asset of b.assets) {
     const identity = assetIdentity(asset);
     const current = byIdentity.get(identity);
-    // 勝った世代の結果 (written / failed) が今の名前である。名前だけの記録で上書きしない
-    if (current !== undefined && current.outcome !== 'name-only') continue;
-    // どちらも名前だけなら、後から割り当てた方を残す。**先に入っていた方を無条件に採ると、
-    // 3 世代以上で結果が到着順に依存する** (古い世代が先に届いた回だけ古い名前が残る)
-    if (current !== undefined && current.savedAt >= asset.savedAt) continue;
-    byIdentity.set(identity, { ...asset, outcome: 'name-only' });
-    changed = true;
+    byIdentity.set(identity, current === undefined ? asset : preferResult(current, asset));
   }
-  // 並びは Map の挿入順 (勝った世代のアセット → 引き継いだ名前) になる。
-  // 既にある identity を置き換えても位置は動かないので、同じ入力なら同じ並びになる
-  return changed ? { ...winner, assets: [...byIdentity.values()] } : winner;
+  return {
+    archiveDirectory: a.archiveDirectory,
+    revision: a.revision,
+    archiveFormatVersion: a.archiveFormatVersion,
+    savedAt: Math.max(a.savedAt, b.savedAt),
+    bodyWritten: a.bodyWritten || b.bodyWritten,
+    assets: byAssetIdentity([...byIdentity.values()]),
+  };
+}
+
+/** 退避した名前の表に名前を足す。(バージョン, identity) ごとに記録の順で先の方を残す */
+function addRetainedNames(table: Map<string, RetainedName>, names: readonly RetainedName[]): void {
+  for (const name of names) {
+    const key = retainedNameKey(name);
+    const current = table.get(key);
+    if (current === undefined || compareRecords(name, current) < 0) table.set(key, name);
+  }
+}
+
+/** 世代の記録のアセットを、退避する名前に写す */
+function namesOf(generation: SavedGeneration): RetainedName[] {
+  return generation.assets.map((asset) => ({ ...asset, archiveFormatVersion: generation.archiveFormatVersion }));
+}
+
+/**
+ * 同じ投稿の記録を 2 つ統合する。
+ *
+ * 世代の記録は鍵ごとに `mergeGeneration` で統合し、退避した名前は結びを取る。
+ * そのうえで順位の上位 `MAX_SAVED_GENERATIONS` 件を残し、それより下の世代のアセットの名前を
+ * 退避した名前に移す。上位の件数を選ぶ処理と結びは到着順によらないので、上限で捨てた世代に後から
+ * 差分が届かない限り、同じ差分の集合からは同じ記録ができる。
+ */
+function mergeSavedPostRecord(a: SavedPostRecord, b: SavedPostRecord): SavedPostRecord {
+  const generations = new Map(a.generations.map((generation) => [generationKey(generation), generation]));
+  for (const generation of b.generations) {
+    const key = generationKey(generation);
+    const current = generations.get(key);
+    generations.set(key, current === undefined ? generation : mergeGeneration(current, generation));
+  }
+  const ranked = [...generations.values()].sort(compareGenerationRank);
+  const retained = new Map<string, RetainedName>();
+  addRetainedNames(retained, a.retainedNames);
+  addRetainedNames(retained, b.retainedNames);
+  for (const dropped of ranked.slice(MAX_SAVED_GENERATIONS)) addRetainedNames(retained, namesOf(dropped));
+  return {
+    postId: a.postId,
+    generations: ranked.slice(0, MAX_SAVED_GENERATIONS),
+    retainedNames: byRetainedNameKey([...retained.values()]),
+  };
+}
+
+/** 差分の投稿 1 件を、世代が 1 つの記録にする */
+function recordOfUpdate({ postId, ...generation }: SavedGenerationUpdate): SavedPostRecord {
+  return { postId, generations: [{ ...generation, assets: byAssetIdentity(generation.assets) }], retainedNames: [] };
+}
+
+/**
+ * 記録から、残る世代の保存実績を導く。
+ *
+ * 残る世代は順位の最も高い世代である。その世代が結果を持つアセットは結果をそのまま使う
+ * (**勝った世代の結果が今の名前であり、名前だけの記録で上書きしない**)。
+ * 持たないアセットは、同じ採番規則のバージョンの他の世代と退避した名前から、
+ * 記録の順で最も先の名前を `name-only` として加える。
+ * 「保存できたか」は世代ごとの状態だが、**一度割り当てた archive 名は世代をまたいで保つ**
+ * (引き継がないと、投稿が編集された回に選ばなかったアセットの名前が失われ、次に選んだときに
+ * 編集後の元名から採番し直され、過去の ZIP と同じアセットを同定できなくなる)。
+ * 前の世代で書けたことは今の世代で書けたことを意味しないので、引き継いだ名前は `name-only` にし、
+ * `zipName` と `savedAt` はその名前を割り当てた実行のものを残す。
+ * 採番規則が違う世代の名前は引き継がない (`buildFrozenArchiveNames` が版で選り分けたつもりの名前に
+ * 旧規則のものが紛れる)。
+ */
+export function savedPostOf(record: SavedPostRecord): SavedPost {
+  const [winner, ...others] = [...record.generations].sort(compareGenerationRank);
+  if (winner === undefined) throw new Error(`保存実績の記録に世代がありません (${record.postId})`);
+  const results = new Set(winner.assets.map(assetIdentity));
+  const names = new Map<string, RetainedName>();
+  addRetainedNames(
+    names,
+    [...others.flatMap(namesOf), ...record.retainedNames].filter(
+      (name) => name.archiveFormatVersion === winner.archiveFormatVersion && !results.has(assetIdentity(name)),
+    ),
+  );
+  const carried = [...names.values()].map(
+    ({ archiveFormatVersion: _version, ...name }): SavedAsset => ({ ...name, outcome: 'name-only' }),
+  );
+  return {
+    postId: record.postId,
+    archiveDirectory: winner.archiveDirectory,
+    revision: winner.revision,
+    archiveFormatVersion: winner.archiveFormatVersion,
+    savedAt: winner.savedAt,
+    bodyWritten: winner.bodyWritten,
+    assets: byAssetIdentity([...winner.assets, ...carried]),
+  };
+}
+
+/** 履歴から投稿の残る世代の保存実績を引く。記録が無ければ undefined */
+export function findSavedPost(history: CreatorHistory, postId: string): SavedPost | undefined {
+  const record = history.saved.find((item) => item.postId === postId);
+  return record === undefined ? undefined : savedPostOf(record);
 }
 
 /**
@@ -438,70 +670,6 @@ function pickScan(existing: ScanRecord | null, next: ScanRecord | undefined): Sc
 }
 
 /**
- * 同じアセットの結果が 2 つあるとき、どちらを残すか決める。
- *
- * **新しい方 (`savedAt` が大きい方) を残す。** 到着順で決めると、遅れて届いた古い差分が
- * 新しい結果を巻き戻す。`written` から `failed` へ落ちる向きも許す — 履歴が欠けて
- * 再ダウンロードになるのは安全側だからである。
- *
- * 時刻が同じなら `written` でない方を残す。同じ時刻に別の結果が 2 つ出るのは想定していないが、
- * 決め方を残しておかないと結果が入力の並びに依存する。
- */
-function preferSavedAsset(existing: SavedAsset, next: SavedAsset): SavedAsset {
-  if (next.savedAt !== existing.savedAt) return next.savedAt > existing.savedAt ? next : existing;
-  if (existing.outcome === 'written' && next.outcome !== 'written') return next;
-  if (next.outcome === 'written' && existing.outcome !== 'written') return existing;
-  return next;
-}
-
-/**
- * 同じ投稿の保存実績を統合する。
- *
- * 同じ世代 (`isSameGeneration`) のときだけアセットをマージする。前回失敗した対象だけを
- * 再試行したときに、前回成功した対象の実績を失わないためである。
- * 世代が違えば過去の実績は使えないので、新しい方の世代だけを残す。
- */
-function mergeSavedPost(existing: SavedPost, next: SavedPost): SavedPost {
-  // **世代の分からない実績は、分かっている実績を置き換えない。** 単一投稿モードや
-  // `updatedDatetime` を読めなかった収集は `revision: null` になる。これを新しい方として
-  // 採ると、過去に割り当てた凍結名と保存実績が消え、次の ZIP でその投稿のアセットが
-  // 別の名前に付け替わる (複数の ZIP をまたいで同じ投稿を同定できなくなる)。
-  // 落ちるのは今回の保存の記録だけで、次回はその投稿を取り直すことになる (安全側)
-  if (!isSameGeneration(existing, next)) {
-    // 世代が違えばマージできない。勝つ世代を決めたうえで、負けた側にしか無い名前を引き継ぐ。
-    // **勝敗と名前の引き継ぎを分ける。** 一緒にすると、新しい世代が先に届いて古い差分が
-    // 遅れて着いたときだけ名前が失われる (到着順で結果が変わる)
-    const [winner, loser] = pickGeneration(existing, next);
-    return carryOverNames(loser, winner);
-  }
-  const byIdentity = new Map(next.assets.map((asset) => [assetIdentity(asset), asset]));
-  const assets: SavedAsset[] = [];
-  const consumed = new Set<string>();
-  for (const asset of existing.assets) {
-    const identity = assetIdentity(asset);
-    const replacement = byIdentity.get(identity);
-    if (replacement === undefined) {
-      assets.push(asset);
-      continue;
-    }
-    consumed.add(identity);
-    assets.push(preferSavedAsset(asset, replacement));
-  }
-  for (const asset of next.assets) {
-    if (consumed.has(assetIdentity(asset))) continue;
-    assets.push(asset);
-  }
-  // 同じ世代をマージしたら、新しい方の時刻を採る。古い差分の再送で時刻が巻き戻ると、
-  // その後に届いた別世代の実績との比較が狂う
-  return {
-    ...next,
-    savedAt: Math.max(existing.savedAt, next.savedAt),
-    bodyWritten: existing.bodyWritten || next.bodyWritten,
-    assets,
-  };
-}
-
-/**
  * 差分を適用した新しい履歴を返す。入力は変更しない。
  *
  * **冪等である。** 同じ差分を 2 回適用しても結果は変わらない (postId とアセットの identity で
@@ -513,10 +681,11 @@ function mergeSavedPost(existing: SavedPost, next: SavedPost): SavedPost {
 export function mergeCreatorHistory(current: CreatorHistory | null, update: CreatorHistoryUpdate): CreatorHistory {
   assertNoDuplicates(update);
   const base = current ?? emptyCreatorHistory(update.creatorId, update.at);
-  const saved = upsertByPostId(base.saved, update.saved ?? [], mergeSavedPost);
-  // マージで初めて衝突する組があるので、ここでも確かめる。例外にすれば書き込みが失敗し、
+  const saved = upsertByPostId(base.saved, (update.saved ?? []).map(recordOfUpdate), mergeSavedPostRecord);
+  // マージで初めて衝突する組があるので、ここでも確かめる。凍結名として allocator に渡るのは
+  // 導いた残る世代の名前なので、それを確かめる。例外にすれば書き込みが失敗し、
   // 既存の履歴はそのまま残る (壊れた組を保存して次回を止めるより良い)
-  assertNoArchiveNameCollision(saved);
+  assertNoArchiveNameCollision(saved.map(savedPostOf));
   return {
     schemaVersion: HISTORY_SCHEMA_VERSION,
     creatorId: update.creatorId,
@@ -543,7 +712,7 @@ function optionalString(value: unknown): string | null | undefined {
  * 通すと安全側に見えるが、それでは「値が壊れている」ことに気付けない。失敗にすれば履歴ごと
  * 捨てられ、再ダウンロードになる。
  * そのまま既知の revision として通してはいけない — 編集の前後がどちらも空文字なら
- * `isSameGeneration` が同じ世代と判定し、`revision` が `null` 同士を別世代にした意味が失われる。
+ * `generationKey` が同じ世代と判定し、`revision` が `null` 同士を別世代にした意味が失われる。
  *
  * 日時としての形式までは検証しない。値は突き合わせにしか使わない不透明な文字列であり
  * (Issue #56)、FANBOX が形式を変えたときに全 creator の履歴が一斉に読めなくなる代償に見合わない。
@@ -620,29 +789,129 @@ function decodeSavedAsset(value: unknown): SavedAsset | null {
   return { ...identity, archiveName: value.archiveName, outcome, zipName: value.zipName, savedAt: value.savedAt };
 }
 
+/**
+ * 保存実績の投稿 1 件を、1 世代の形 (`SavedPost`) で復号する。
+ *
+ * 保存形式 1 の記録と、content script が送る差分の両方がこの形である。
+ */
 function decodeSavedPost(value: unknown): SavedPost | null {
   if (!isRecord(value)) return null;
   if (typeof value.postId !== 'string' || value.postId === '') return null;
-  if (typeof value.archiveDirectory !== 'string' || describeUnusableSegment(value.archiveDirectory) !== null) {
-    return null;
-  }
-  const revision = decodeRevision(value.revision);
-  if (revision === undefined) return null;
-  if (!isCount(value.archiveFormatVersion) || !isCount(value.savedAt)) return null;
-  // schemaVersion 1 の旧レコードは常に本文を保存していたため、欠落時は true として移行する。
-  const bodyWritten = value.bodyWritten === undefined ? true : value.bodyWritten;
-  if (typeof bodyWritten !== 'boolean') return null;
+  const generation = decodeGenerationFields(value, true);
+  if (generation === null) return null;
   const assets = decodeArray(value.assets, decodeSavedAsset);
   if (assets === null || hasDuplicate(assets, assetIdentity)) return null;
+  return { postId: value.postId, ...generation, assets };
+}
+
+/**
+ * 世代の項目を復号する。
+ * @param bodyWrittenDefault `bodyWritten` が無いときに使う値。無ければ復号失敗にする
+ */
+function decodeGenerationFields(
+  source: Record<string, unknown>,
+  bodyWrittenDefault?: boolean,
+): Omit<SavedGeneration, 'assets'> | null {
+  if (typeof source.archiveDirectory !== 'string' || describeUnusableSegment(source.archiveDirectory) !== null) {
+    return null;
+  }
+  const revision = decodeRevision(source.revision);
+  if (revision === undefined) return null;
+  if (!isCount(source.archiveFormatVersion) || !isCount(source.savedAt)) return null;
+  const bodyWritten = source.bodyWritten === undefined ? bodyWrittenDefault : source.bodyWritten;
+  if (typeof bodyWritten !== 'boolean') return null;
+  return {
+    archiveDirectory: source.archiveDirectory,
+    revision,
+    archiveFormatVersion: source.archiveFormatVersion,
+    savedAt: source.savedAt,
+    bodyWritten,
+  };
+}
+
+function isResult(asset: SavedAsset): asset is SavedResult {
+  return asset.outcome !== 'name-only';
+}
+
+/** 世代の記録のアセットを復号する。名前だけの記録は世代の記録に入らないので受け付けない */
+function decodeSavedResult(value: unknown): SavedResult | null {
+  const asset = decodeSavedAsset(value);
+  return asset !== null && isResult(asset) ? asset : null;
+}
+
+function decodeSavedGeneration(value: unknown): SavedGeneration | null {
+  if (!isRecord(value)) return null;
+  const generation = decodeGenerationFields(value);
+  if (generation === null) return null;
+  const assets = decodeArray(value.assets, decodeSavedResult);
+  if (assets === null || hasDuplicate(assets, assetIdentity)) return null;
+  return { ...generation, assets: byAssetIdentity(assets) };
+}
+
+function decodeRetainedName(value: unknown): RetainedName | null {
+  if (!isRecord(value)) return null;
+  const identity = decodeAssetIdentity(value);
+  if (identity === null || !isCount(value.archiveFormatVersion)) return null;
+  // 凍結名として allocator に渡りうるので、世代の記録のアセットと同じく使えない名前は弾く
+  if (typeof value.archiveName !== 'string' || describeUnusableSegment(value.archiveName) !== null) return null;
+  if (typeof value.zipName !== 'string' || value.zipName === '' || !isCount(value.savedAt)) return null;
+  const outcome = value.outcome;
+  if (outcome !== 'written' && outcome !== 'failed' && outcome !== 'name-only') return null;
+  return {
+    ...identity,
+    archiveFormatVersion: value.archiveFormatVersion,
+    archiveName: value.archiveName,
+    zipName: value.zipName,
+    savedAt: value.savedAt,
+    outcome,
+  };
+}
+
+/**
+ * 保存形式 2 の投稿の記録を復号する。
+ *
+ * 世代の数が上限を超える記録は捨てずに読む (次のマージで上限まで捨てる)。上限を将来変えたときに、
+ * 古いバージョンの拡張が新しいバージョンの記録を丸ごと捨てないためである。
+ */
+function decodeSavedPostRecord(value: unknown): SavedPostRecord | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.postId !== 'string' || value.postId === '') return null;
+  const generations = decodeArray(value.generations, decodeSavedGeneration);
+  // 世代が空の記録は、ここで弾かなくても `decodeCreatorHistory` の衝突検査で `savedPostOf` が投げて
+  // 履歴ごと捨てられる。残る世代の無い記録を型の上でも作らないため、ここでも弾く
+  if (generations === null || generations.length === 0 || hasDuplicate(generations, generationKey)) return null;
+  const retainedNames = decodeArray(value.retainedNames, decodeRetainedName);
+  if (retainedNames === null || hasDuplicate(retainedNames, retainedNameKey)) return null;
   return {
     postId: value.postId,
-    archiveDirectory: value.archiveDirectory,
-    revision,
-    archiveFormatVersion: value.archiveFormatVersion,
-    savedAt: value.savedAt,
-    bodyWritten,
-    assets,
+    generations: [...generations].sort(compareGenerationRank),
+    retainedNames: byRetainedNameKey(retainedNames),
   };
+}
+
+/**
+ * 保存形式 1 の投稿 1 件を、保存形式 2 の記録に移す。
+ *
+ * 結果 (`written` / `failed`) は世代の記録に入れる。`name-only` は前の世代から引き継いだ名前なので、
+ * 退避した名前に移す。どちらも `zipName` と `savedAt` は元の値をそのまま使う。
+ */
+function recordOfLegacySavedPost({ postId, assets, ...generation }: SavedPost): SavedPostRecord {
+  return {
+    postId,
+    generations: [{ ...generation, assets: byAssetIdentity(assets.filter(isResult)) }],
+    retainedNames: byRetainedNameKey(
+      assets
+        .filter((asset) => !isResult(asset))
+        .map((asset) => ({ ...asset, archiveFormatVersion: generation.archiveFormatVersion })),
+    ),
+  };
+}
+
+/** 差分の投稿 1 件を復号する。差分は 1 回の ZIP の書き込みなので、名前だけの記録を持たない */
+function decodeSavedGenerationUpdate(value: unknown): SavedGenerationUpdate | null {
+  const post = decodeSavedPost(value);
+  if (post === null || !post.assets.every(isResult)) return null;
+  return { ...post, assets: post.assets.filter(isResult) };
 }
 
 function decodeScanRecord(value: unknown): ScanRecord | null {
@@ -698,17 +967,23 @@ function decodeArray<T>(value: unknown, decode: (item: unknown) => T | null): re
  */
 export function decodeCreatorHistory(value: unknown, expectedCreatorId: string): CreatorHistory | null {
   if (!isRecord(value)) return null;
-  if (value.schemaVersion !== HISTORY_SCHEMA_VERSION) return null;
+  if (value.schemaVersion !== HISTORY_SCHEMA_VERSION && value.schemaVersion !== LEGACY_HISTORY_SCHEMA_VERSION) {
+    return null;
+  }
   if (typeof value.creatorId !== 'string' || value.creatorId !== expectedCreatorId) return null;
   if (!isCount(value.lastUsedAt)) return null;
   const catalog = decodeArray(value.catalog, decodeCatalogPost);
-  const saved = decodeArray(value.saved, decodeSavedPost);
-  if (catalog === null || saved === null) return null;
+  const saved =
+    value.schemaVersion === LEGACY_HISTORY_SCHEMA_VERSION
+      ? decodeArray(value.saved, decodeSavedPost)?.map(recordOfLegacySavedPost)
+      : decodeArray(value.saved, decodeSavedPostRecord);
+  if (catalog === null || saved === null || saved === undefined) return null;
   if (hasDuplicate(catalog, (post) => post.postId) || hasDuplicate(saved, (post) => post.postId)) return null;
   // 凍結名として使えない組は履歴ごと捨てる。復号は「読めなければ履歴が無い」に倒す契約なので、
-  // ここでは例外にしない
+  // ここでは例外にしない (世代が空の記録で `savedPostOf` が投げる例外もここで捨てる。
+  // `decodeSavedPostRecord` も空の記録を弾く)
   try {
-    assertNoArchiveNameCollision(saved);
+    assertNoArchiveNameCollision(saved.map(savedPostOf));
   } catch {
     return null;
   }
@@ -770,7 +1045,7 @@ export function decodeCreatorHistoryUpdate(value: unknown): CreatorHistoryUpdate
     creatorId: string;
     at: number;
     catalog?: readonly CatalogPost[];
-    saved?: readonly SavedPost[];
+    saved?: readonly SavedGenerationUpdate[];
     scan?: ScanRecord;
   } = { creatorId: value.creatorId, at: value.at };
   if (value.catalog !== undefined) {
@@ -779,7 +1054,7 @@ export function decodeCreatorHistoryUpdate(value: unknown): CreatorHistoryUpdate
     update.catalog = catalog;
   }
   if (value.saved !== undefined) {
-    const saved = decodeArray(value.saved, decodeSavedPost);
+    const saved = decodeArray(value.saved, decodeSavedGenerationUpdate);
     if (saved === null) return null;
     update.saved = saved;
   }

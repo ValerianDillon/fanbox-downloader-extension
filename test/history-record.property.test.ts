@@ -6,10 +6,14 @@ import {
   type CreatorHistoryUpdate,
   type HistoryAsset,
   type HistoryAssetKind,
+  MAX_SAVED_GENERATIONS,
   mergeCreatorHistory,
   type SavedAsset,
+  type SavedGenerationUpdate,
   type SavedPost,
+  type SavedResult,
   type ScanRecord,
+  savedPostOf,
 } from '../src/history-record';
 
 /*
@@ -89,7 +93,7 @@ type UpdateSpec = {
 
 const ALL_REVISIONS: readonly (string | null)[] = ['r1', 'r2', null];
 
-/** 保存実績の世代を作る値の範囲。性質によっては、既知の挙動が起きる値を除いて生成する */
+/** 保存実績の世代を作る値の範囲 */
 type GenerationRange = {
   readonly revisions: readonly (string | null)[];
   readonly formatVersions: readonly number[];
@@ -100,11 +104,6 @@ const ALL_GENERATIONS: GenerationRange = {
   formatVersions: [1, 2],
   directoryVariants: [0, 1],
 };
-const SINGLE_FORMAT_VERSION: GenerationRange = { ...ALL_GENERATIONS, formatVersions: [1] };
-/** 投稿ごとに世代が 1 つしかなく、世代の入れ替わりが起きない範囲 */
-const SINGLE_GENERATION: GenerationRange = { revisions: ['r1'], formatVersions: [1], directoryVariants: [0] };
-/** revision が null 同士も同じ世代なので、世代が 1 つの範囲は revision が null のものも作る */
-const SINGLE_UNKNOWN_GENERATION: GenerationRange = { ...SINGLE_GENERATION, revisions: [null] };
 
 function savedPostSpecArb(range: GenerationRange): fc.Arbitrary<SavedPostSpec> {
   return fc.record({
@@ -185,7 +184,7 @@ function updateSpecArb(range: GenerationRange): fc.Arbitrary<UpdateSpec> {
   );
 }
 
-function buildSavedPost(spec: SavedPostSpec, at: number, zipName: string): SavedPost {
+function buildSavedPost(spec: SavedPostSpec, at: number, zipName: string): SavedGenerationUpdate {
   return {
     postId: spec.postId,
     archiveDirectory: `${spec.postId}-dir${spec.directoryVariant}`,
@@ -194,7 +193,7 @@ function buildSavedPost(spec: SavedPostSpec, at: number, zipName: string): Saved
     savedAt: at,
     bodyWritten: spec.bodyWritten,
     assets: spec.assets.map(
-      (asset): SavedAsset => ({
+      (asset): SavedResult => ({
         ...asset.identity,
         archiveName: `${identityTag(asset.identity)}-${asset.nameVariant}.png`,
         outcome: asset.outcome,
@@ -247,25 +246,35 @@ type UpdateSequence = {
 };
 
 /**
+ * 1 つの列の差分の数の上限 (長い列)。
+ *
+ * 投稿 2 件に差分を振り分けるので、1 件の投稿に `MAX_SAVED_GENERATIONS` を超える世代が届く入力も作れる。
+ * 上限で世代を捨てる経路と、名前の退避を通すためである。
+ */
+const LONG_SEQUENCE = 8;
+
+/**
  * 差分の列と、その到着順の入れ替えを生成する。
  *
- * `distinctTimes` が true なら差分ごとに時刻を変える。製品のマージは同じミリ秒に終わった書き込みも扱うが、
- * 同時刻の別世代は先に届いた方を残す規則なので、到着順に依存しない性質を確認するテストだけ時刻の重なりを除く。
+ * `distinctTimes` が true なら差分ごとに時刻を変える。同時刻の食い違う観測は、カタログの内容と scan の中身が
+ * 先に届いた方に依存するので、それらの到着順を比べるテストだけ時刻の重なりを除く。
  * false なら時刻を狭い範囲から選び、同時刻の衝突も作る。
  * 到着順は差分ごとの乱数の鍵で並べ替えて作る。
  */
 function updateSequenceArb(options: {
   readonly distinctTimes: boolean;
   readonly generations: GenerationRange;
+  readonly maxLength?: number;
 }): fc.Arbitrary<UpdateSequence> {
+  const maxLength = options.maxLength ?? 5;
   const entryArb = fc.record({
     spec: updateSpecArb(options.generations),
     at: options.distinctTimes ? fc.integer({ min: 1, max: 50 }) : fc.integer({ min: 1, max: 4 }),
     arrival: fc.nat(),
   });
   const entriesArb = options.distinctTimes
-    ? fc.uniqueArray(entryArb, { selector: (entry) => entry.at, minLength: 1, maxLength: 5 })
-    : fc.array(entryArb, { minLength: 1, maxLength: 5 });
+    ? fc.uniqueArray(entryArb, { selector: (entry) => entry.at, minLength: 1, maxLength })
+    : fc.array(entryArb, { minLength: 1, maxLength });
   return entriesArb.map((entries) => {
     const updates = entries.map((entry) => buildUpdate(entry.spec, entry.at));
     const reordered = entries
@@ -274,14 +283,6 @@ function updateSequenceArb(options: {
       .map((entry) => entry.update);
     return { updates, reordered };
   });
-}
-
-/** 投稿ごとの世代が 1 つだけの差分の列 (revision が r1 のものと null のもの) */
-function singleGenerationSequenceArb(): fc.Arbitrary<UpdateSequence> {
-  return fc.oneof(
-    updateSequenceArb({ distinctTimes: false, generations: SINGLE_GENERATION }),
-    updateSequenceArb({ distinctTimes: false, generations: SINGLE_UNKNOWN_GENERATION }),
-  );
 }
 
 /**
@@ -322,7 +323,7 @@ function applyAll(updates: readonly CreatorHistoryUpdate[]): CreatorHistory | nu
   );
 }
 
-function generationKey(post: SavedPost): string {
+function generationKey(post: SavedPost | SavedGenerationUpdate): string {
   return JSON.stringify([post.revision, post.archiveFormatVersion, post.archiveDirectory]);
 }
 
@@ -338,36 +339,75 @@ function byIdentity<T extends Identity>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => compareKeys(identityKey(a), identityKey(b)));
 }
 
-/**
- * 到着順に依存しないはずの部分だけを、並びの違いを除いて取り出す。
- *
- * 投稿の並びは upsert の挿入順で、アセットの並びもマージの順で決まるので、比べる前に並べ替える。
- * 保存実績のアセットは identity の集合だけを比べ、`outcome`、`archiveName`、`bodyWritten` は含めない。
- * これらには到着順で変わる既知の挙動があり、下の「到着順に依存する既知の挙動」で今の結果を固定している。
- */
-function orderIndependentView(history: CreatorHistory | null) {
-  if (history === null) return null;
-  return {
-    lastUsedAt: history.lastUsedAt,
-    scan: history.scan,
-    catalog: byPostId(history.catalog).map((post) => ({ ...post, assets: byIdentity(post.assets) })),
-    saved: byPostId(history.saved).map((post) => ({
-      postId: post.postId,
-      generation: generationKey(post),
-      savedAt: post.savedAt,
-      identities: byIdentity(post.assets).map(identityKey),
-    })),
-  };
+/** 履歴の全ての投稿の、残る世代の保存実績 */
+function savedPosts(history: CreatorHistory | null): SavedPost[] {
+  return (history?.saved ?? []).map(savedPostOf);
+}
+
+function savedPostFor(history: CreatorHistory | null, postId: string): SavedPost | undefined {
+  return savedPosts(history).find((post) => post.postId === postId);
 }
 
 /** 差分の列から、ある投稿の保存実績だけを集める */
-function savedInputs(updates: readonly CreatorHistoryUpdate[], postId: string): SavedPost[] {
+function savedInputs(updates: readonly CreatorHistoryUpdate[], postId: string): SavedGenerationUpdate[] {
   return updates.flatMap((update) => (update.saved ?? []).filter((post) => post.postId === postId));
 }
 
 /** 残った投稿と同じ世代の保存実績を、差分の列から集める */
-function sameGenerationInputs(updates: readonly CreatorHistoryUpdate[], post: SavedPost): SavedPost[] {
+function sameGenerationInputs(updates: readonly CreatorHistoryUpdate[], post: SavedPost): SavedGenerationUpdate[] {
   return savedInputs(updates, post.postId).filter((input) => generationKey(input) === generationKey(post));
+}
+
+/** 差分の列の中の、ある投稿の世代の数 */
+function generationCount(updates: readonly CreatorHistoryUpdate[], postId: string): number {
+  return new Set(savedInputs(updates, postId).map(generationKey)).size;
+}
+
+const OUTCOME_RANK = { failed: 0, written: 1, 'name-only': 2 } as const;
+
+/**
+ * 同じアセットの 2 つの記録のうち、残す方を返す。
+ * 保存時刻の新しい方、同時刻なら failed、written、name-only の順、それも同じなら archive 名、ZIP 名の小さい方
+ */
+function firstInRecordOrder<T extends SavedAsset>(a: T, b: T): T {
+  const keyOf = (record: T) =>
+    [-record.savedAt, OUTCOME_RANK[record.outcome], record.archiveName, record.zipName] as const;
+  const [ka, kb] = [keyOf(a), keyOf(b)];
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] !== kb[i]) return ka[i] < kb[i] ? a : b;
+  }
+  return a;
+}
+
+/**
+ * 差分の集合から決まる残る世代の鍵と保存時刻。
+ *
+ * 世代ごとに保存時刻の最大値を求め、revision の分かっている世代、保存時刻、採番規則のバージョン、revision、
+ * 投稿ディレクトリの順に大きい世代を選ぶ
+ */
+function expectedWinner(inputs: readonly SavedGenerationUpdate[]): { key: string; savedAt: number } {
+  const generations = new Map<string, SavedGenerationUpdate>();
+  for (const input of inputs) {
+    const key = generationKey(input);
+    const current = generations.get(key);
+    if (current === undefined || input.savedAt > current.savedAt) generations.set(key, input);
+  }
+  const sortKey = (post: SavedGenerationUpdate) =>
+    [
+      post.revision === null ? 0 : 1,
+      post.savedAt,
+      post.archiveFormatVersion,
+      post.revision ?? '',
+      post.archiveDirectory,
+    ] as const;
+  const winner = [...generations.values()].reduce((best, post) => {
+    const [kb, kp] = [sortKey(best), sortKey(post)];
+    for (let i = 0; i < kb.length; i++) {
+      if (kb[i] !== kp[i]) return kp[i] > kb[i] ? post : best;
+    }
+    return best;
+  });
+  return { key: generationKey(winner), savedAt: winner.savedAt };
 }
 
 describe('履歴のマージの性質', () => {
@@ -383,144 +423,211 @@ describe('履歴のマージの性質', () => {
     );
   });
 
-  test('採番規則のバージョンが同じで時刻の違う差分は、到着順を入れ替えても世代、投稿の savedAt、記録の残るアセット、カタログ、scan が変わらない (遅れて届いた差分で記録を巻き戻さないため)。', () => {
-    // バージョンの違う世代をまたぐと名前の引き継ぎが止まり、到着順でアセットの記録が残るかが変わる。
-    // その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
+  test('投稿ごとの世代の数が上限以下なら、到着順を入れ替えても投稿ごとの保存実績の記録は同じになる (遅れて届いた差分で保存実績を変えないため)。', () => {
+    // 時刻の重なり、revision が null の実績、採番規則のバージョンの違う世代も含めて生成する。
+    // 上限を超える投稿は、上限で捨てた世代に後から差分が届くと結果が変わりうる (その経路は例示の試験で固定している)
     fc.assert(
       fc.property(
-        updateSequenceArb({ distinctTimes: true, generations: SINGLE_FORMAT_VERSION }),
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
         ({ updates, reordered }) => {
-          expect(orderIndependentView(applyAll(reordered))).toEqual(orderIndependentView(applyAll(updates)));
+          const within: readonly string[] = POST_IDS.filter(
+            (postId) => generationCount(updates, postId) <= MAX_SAVED_GENERATIONS,
+          );
+          const records = (history: CreatorHistory | null) =>
+            byPostId(history?.saved ?? []).filter((record) => within.includes(record.postId));
+          expect(records(applyAll(reordered))).toEqual(records(applyAll(updates)));
         },
       ),
       { numRuns: PROPERTY_RUNS },
     );
   });
 
-  test('revision が分かり、時刻が違い、投稿の世代ごとに差分が 1 件で、採番規則のバージョンが同じなら、到着順を入れ替えても保存実績は結果と名前まで変わらない (既知の挙動の起きない範囲では到着順に依存させないため)。', () => {
-    // 同じ世代の差分が 2 件以上あるとき、revision が null の差分があるとき、バージョンの違う世代があるときは、
-    // 到着順で結果と名前が変わることがある。その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
-    // 投稿 1 件に、世代の違う差分を 2〜4 件作る (revision 2 個 × 投稿ディレクトリ 2 個 = 世代 4 個)。
-    // 時刻は生成した順に 10 ずつ増やし、乱数の鍵で到着順を入れ替える
-    const knownRevisions: GenerationRange = { revisions: ['r1', 'r2'], formatVersions: [1], directoryVariants: [0, 1] };
-    const entriesArb = fc.uniqueArray(
-      fc.record({ post: savedPostSpecArb(knownRevisions), zipVariant: fc.constantFrom(0, 1), arrival: fc.nat() }),
-      {
-        selector: (entry) => JSON.stringify([entry.post.revision, entry.post.directoryVariant]),
-        minLength: 2,
-        maxLength: 4,
-      },
-    );
+  test('時刻の違う差分は、到着順を入れ替えてもカタログ、scan、履歴の lastUsedAt が変わらない (遅れて届いた観測で記録を巻き戻さないため)。', () => {
+    // 同時刻の食い違う観測は、カタログの内容と scan の中身が先に届いた方に依存する (complete と完走は偽に倒すので、
+    // 省略や削除の判定には使われない)。その扱いはこの性質ではなく下のカタログと scan の性質が確認する
     fc.assert(
-      fc.property(entriesArb, (entries) => {
-        const updates = entries.map((entry, index) =>
-          buildUpdate({ zipVariant: entry.zipVariant, saved: [{ ...entry.post, postId: 'post-1' }] }, (index + 1) * 10),
-        );
-        const reordered = entries
-          .map((entry, index) => ({ arrival: entry.arrival, update: updates[index] }))
-          .sort((a, b) => a.arrival - b.arrival)
-          .map((entry) => entry.update);
-        const view = (history: CreatorHistory | null) =>
-          (history?.saved ?? []).map((post) => ({ ...post, assets: byIdentity(post.assets) }));
-        expect(view(applyAll(reordered))).toEqual(view(applyAll(updates)));
-      }),
+      fc.property(
+        updateSequenceArb({ distinctTimes: true, generations: ALL_GENERATIONS }),
+        ({ updates, reordered }) => {
+          const view = (history: CreatorHistory | null) =>
+            history === null
+              ? null
+              : {
+                  lastUsedAt: history.lastUsedAt,
+                  scan: history.scan,
+                  catalog: byPostId(history.catalog).map((post) => ({ ...post, assets: byIdentity(post.assets) })),
+                };
+          expect(view(applyAll(reordered))).toEqual(view(applyAll(updates)));
+        },
+      ),
       { numRuns: PROPERTY_RUNS },
     );
   });
 
-  test('残る世代は revision の分かっている実績のうち最も新しいもので、その実績の結果は到着順によらず残る (到着順ではなく記録された時刻で新旧を決めるため)。', () => {
+  test('残る世代は、revision の分かっている世代を優先し、次に保存時刻の新しい世代で、同時刻なら採番規則のバージョン、revision、投稿ディレクトリの大きい世代である (到着順ではなく記録の内容で決めるため)。', () => {
     fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: true, generations: ALL_GENERATIONS }), ({ reordered }) => {
-        const history = applyAll(reordered);
-        for (const postId of POST_IDS) {
-          const inputs = savedInputs(reordered, postId);
-          const actual = history?.saved.find((post) => post.postId === postId);
-          if (inputs.length === 0) {
-            expect(actual).toBeUndefined();
-            continue;
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          for (const postId of POST_IDS) {
+            const inputs = savedInputs(reordered, postId);
+            const actual = savedPostFor(history, postId);
+            if (inputs.length === 0) {
+              expect(actual).toBeUndefined();
+              continue;
+            }
+            const expected = expectedWinner(inputs);
+            expect({ postId, winner: actual === undefined ? null : [generationKey(actual), actual.savedAt] }).toEqual({
+              postId,
+              winner: [expected.key, expected.savedAt],
+            });
           }
-          // revision の分かっている実績を、時刻によらず null の実績より優先する
-          const rank = (post: SavedPost) => (post.revision === null ? 0 : 1_000_000) + post.savedAt;
-          const expected = inputs.reduce((best, post) => (rank(post) > rank(best) ? post : best));
-          expect(actual === undefined ? null : [generationKey(actual), actual.savedAt]).toEqual([
-            generationKey(expected),
-            expected.savedAt,
-          ]);
-          // 最も新しい ZIP の結果は、同じ世代の古い結果にも別の世代の名前にも上書きされない。
-          // 例外は既知の挙動の 1 つだけである (下の「到着順に依存する既知の挙動」で固定している)。
-          // revision が null のより新しい実績 N が、W と同じ世代の別の実績 I に負けて名前を name-only で残し、
-          // その後に届いた最新の実績 W と同じ世代のマージで出会うと、時刻の新しい name-only が残る。
-          // N が先に別の世代に負け、その世代を経て I に名前が渡る間接の経路も同じ結果になる。
-          // 上書きした name-only は、W より後に届いたさらに新しい null の実績の名前に置き換わることもある
-          // (名前だけの記録どうしは時刻の新しい方を残す)。
-          // 判定は到着順と名前の一致だけで行う。W と同じ世代の別の実績と、そのアセットを持つ W より新しい
-          // null の実績が W より先に届き、残った記録が W より新しいいずれかの null の実績の名前と時刻に一致し、
-          // name-only であるときに例外とする。上書きが実際に起きたかまでは見ないので、例外の経路に当たらない
-          // 入力 (I が同じアセットの結果を持ち引き継ぎを止める入力など) で W の結果が誤って上書きされても見逃しうる。
-          // その緩さは、null の実績の名前が残った場合に限られる
-          const arrival = (post: SavedPost) => reordered.findIndex((update) => update.saved?.includes(post));
-          const intermediateMerged = inputs.some(
-            (input) =>
-              input !== expected &&
-              generationKey(input) === generationKey(expected) &&
-              arrival(input) < arrival(expected),
-          );
-          for (const asset of expected.assets) {
-            const kept = actual?.assets.find((candidate) => identityKey(candidate) === identityKey(asset));
-            const newerUnknown = inputs.filter(
-              (input) =>
-                input.revision === null &&
-                input.savedAt > expected.savedAt &&
-                input.assets.some((candidate) => identityKey(candidate) === identityKey(asset)),
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('世代の数が上限以下の投稿では、残る世代の各アセットはその世代の差分の記録のうち最も新しい結果 (同時刻なら failed) を残し、どれかの差分が本文を書けたと報告すれば bodyWritten が残る (最新の試行の失敗を古い保存済みで隠さず、書けた結果も落とさないため)。', () => {
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          for (const postId of POST_IDS) {
+            if (generationCount(reordered, postId) > MAX_SAVED_GENERATIONS) continue;
+            const actual = savedPostFor(history, postId);
+            if (actual === undefined) continue;
+            const winnerInputs = savedInputs(reordered, postId).filter(
+              (input) => generationKey(input) === generationKey(actual),
             );
-            const fromNewerUnknown =
-              intermediateMerged &&
-              kept?.outcome === 'name-only' &&
-              newerUnknown.some((input) => arrival(input) < arrival(expected)) &&
-              newerUnknown.some((input) =>
+            const results = new Map<string, SavedAsset>();
+            for (const record of winnerInputs.flatMap((input) => input.assets)) {
+              const current = results.get(identityKey(record));
+              results.set(identityKey(record), current === undefined ? record : firstInRecordOrder(current, record));
+            }
+            expect({
+              postId,
+              bodyWritten: actual.bodyWritten,
+              results: byIdentity(actual.assets.filter((asset) => asset.outcome !== 'name-only')),
+            }).toEqual({
+              postId,
+              bodyWritten: winnerInputs.some((input) => input.bodyWritten),
+              results: byIdentity([...results.values()]),
+            });
+          }
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('残る世代が結果を持たないアセットは、同じ採番規則のバージョンの全ての差分の記録のうち最も新しい名前を name-only で残し、そのバージョンで名前を割り当てたアセットは記録から消えない (一度割り当てた名前を世代をまたいで保ち、前の規則の名前を混ぜないため)。', () => {
+    // 上限で世代を捨てても名前は退避するので、この性質は上限を超える投稿でも成り立つ
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          for (const postId of POST_IDS) {
+            const actual = savedPostFor(history, postId);
+            if (actual === undefined) continue;
+            const sameVersion = savedInputs(reordered, postId)
+              .filter((input) => input.archiveFormatVersion === actual.archiveFormatVersion)
+              .flatMap((input) => input.assets);
+            expect({ postId, identities: byIdentity(actual.assets).map(identityKey) }).toEqual({
+              postId,
+              identities: [...new Set(byIdentity(sameVersion).map(identityKey))],
+            });
+            for (const asset of actual.assets) {
+              if (asset.outcome !== 'name-only') continue;
+              const newest = sameVersion
+                .filter((record) => identityKey(record) === identityKey(asset))
+                .reduce(firstInRecordOrder);
+              expect({ postId, asset }).toEqual({ postId, asset: { ...newest, outcome: 'name-only' } });
+            }
+          }
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('written と bodyWritten は、残った世代の差分が書けたと報告したものにだけ付く (保存していないものを保存済みとして省略しないため)。', () => {
+    // 上限で捨てた世代に後から差分が届いても、残る結果は残った世代の差分が報告したものに限られる
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          for (const post of savedPosts(history)) {
+            const inputs = sameGenerationInputs(reordered, post);
+            for (const asset of post.assets) {
+              if (asset.outcome !== 'written') continue;
+              // zipName と savedAt まで一致を求める。別の ZIP で書けた事実を、この ZIP で書けたと主張しないため
+              const reported = inputs.some((input) =>
                 input.assets.some(
                   (candidate) =>
                     identityKey(candidate) === identityKey(asset) &&
-                    candidate.archiveName === kept.archiveName &&
-                    candidate.savedAt === kept.savedAt,
+                    candidate.outcome === 'written' &&
+                    candidate.archiveName === asset.archiveName &&
+                    candidate.zipName === asset.zipName &&
+                    candidate.savedAt === asset.savedAt,
                 ),
               );
-            if (!fromNewerUnknown) expect(kept).toEqual(asset);
+              expect({ postId: post.postId, asset, reported }).toEqual({ postId: post.postId, asset, reported: true });
+            }
+            if (post.bodyWritten) {
+              const reported = inputs.some((input) => input.bodyWritten);
+              expect({ postId: post.postId, reported }).toEqual({ postId: post.postId, reported: true });
+            }
           }
-          if (expected.bodyWritten) expect(actual?.bodyWritten).toBe(true);
-        }
-      }),
+        },
+      ),
       { numRuns: PROPERTY_RUNS },
     );
   });
 
-  test('時刻が同じでも、revision の分かっている実績は revision が null の実績に勝つ (更新時刻を取得できなかった実績で、分かっている世代の記録を置き換えないため)。', () => {
-    // 最も優先される実績が 1 つに決まる投稿だけを比べる。revision の分かっている別世代が同時刻に並ぶと、
-    // 先に届いた方を残す規則なので到着順で変わる (その規則は既存の例示テストが固定している)
+  test('残ったアセットの名前は、残った投稿と同じ採番規則のバージョンの差分が割り当てたものに限る (前の規則で決めた名前を新しい規則の凍結名に混ぜないため)。', () => {
     fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ reordered }) => {
-        const history = applyAll(reordered);
-        for (const postId of POST_IDS) {
-          const inputs = savedInputs(reordered, postId);
-          if (inputs.length === 0) continue;
-          const rank = (post: SavedPost) => (post.revision === null ? 0 : 1_000_000) + post.savedAt;
-          const best = Math.max(...inputs.map(rank));
-          const winners = inputs.filter((post) => rank(post) === best);
-          if (winners.length !== 1) continue;
-          const actual = history?.saved.find((post) => post.postId === postId);
-          expect(actual === undefined ? null : [generationKey(actual), actual.savedAt]).toEqual([
-            generationKey(winners[0]),
-            winners[0].savedAt,
-          ]);
-          // 実績が 2 件だけなら既知の挙動 (3 件以上の出会い方で起きる) は起きないので、
-          // 勝った実績自身のアセットの結果が、同時刻の負けた側に上書きされずに残ることも確認する
-          if (inputs.length !== 2) continue;
-          for (const asset of winners[0].assets) {
-            const kept = actual?.assets.find((candidate) => identityKey(candidate) === identityKey(asset));
-            expect({ postId, kept }).toEqual({ postId, kept: asset });
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          const history = applyAll(reordered);
+          for (const post of savedPosts(history)) {
+            const inputs = savedInputs(reordered, post.postId).filter(
+              (input) => input.archiveFormatVersion === post.archiveFormatVersion,
+            );
+            for (const asset of post.assets) {
+              const assigned = inputs.some((input) =>
+                input.assets.some(
+                  (candidate) =>
+                    identityKey(candidate) === identityKey(asset) &&
+                    candidate.archiveName === asset.archiveName &&
+                    candidate.zipName === asset.zipName &&
+                    candidate.savedAt === asset.savedAt,
+                ),
+              );
+              expect({ postId: post.postId, asset, assigned }).toEqual({ postId: post.postId, asset, assigned: true });
+            }
           }
-        }
-      }),
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
+  test('投稿ごとの世代の記録は上限を超えない (記録が世代の数だけ増え続けないため)。', () => {
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ reordered }) => {
+          for (const record of applyAll(reordered)?.saved ?? []) {
+            expect(record.generations.length).toBeLessThanOrEqual(MAX_SAVED_GENERATIONS);
+          }
+        },
+      ),
       { numRuns: PROPERTY_RUNS },
     );
   });
@@ -653,154 +760,46 @@ describe('履歴のマージの性質', () => {
       { numRuns: PROPERTY_RUNS },
     );
   });
-
-  test('written と bodyWritten は、残った世代の差分が書けたと報告したものにだけ付く (保存していないものを保存済みとして省略しないため)。', () => {
-    fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ reordered }) => {
-        const history = applyAll(reordered);
-        for (const post of history?.saved ?? []) {
-          const inputs = sameGenerationInputs(reordered, post);
-          for (const asset of post.assets) {
-            if (asset.outcome !== 'written') continue;
-            // zipName と savedAt まで一致を求める。別の ZIP で書けた事実を、この ZIP で書けたと主張しないため
-            const reported = inputs.some((input) =>
-              input.assets.some(
-                (candidate) =>
-                  identityKey(candidate) === identityKey(asset) &&
-                  candidate.outcome === 'written' &&
-                  candidate.archiveName === asset.archiveName &&
-                  candidate.zipName === asset.zipName &&
-                  candidate.savedAt === asset.savedAt,
-              ),
-            );
-            expect({ postId: post.postId, asset, reported }).toEqual({ postId: post.postId, asset, reported: true });
-          }
-          if (post.bodyWritten) {
-            const reported = inputs.some((input) => input.bodyWritten);
-            expect({ postId: post.postId, reported }).toEqual({ postId: post.postId, reported: true });
-          }
-        }
-      }),
-      { numRuns: PROPERTY_RUNS },
-    );
-  });
-
-  test('残ったアセットの名前は、残った投稿と同じ採番規則のバージョンの差分が割り当てたものに限る (前の規則で決めた名前を新しい規則の凍結名に混ぜないため)。', () => {
-    fc.assert(
-      fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ reordered }) => {
-        const history = applyAll(reordered);
-        for (const post of history?.saved ?? []) {
-          const inputs = savedInputs(reordered, post.postId).filter(
-            (input) => input.archiveFormatVersion === post.archiveFormatVersion,
-          );
-          for (const asset of post.assets) {
-            const assigned = inputs.some((input) =>
-              input.assets.some(
-                (candidate) =>
-                  identityKey(candidate) === identityKey(asset) &&
-                  candidate.archiveName === asset.archiveName &&
-                  candidate.zipName === asset.zipName &&
-                  candidate.savedAt === asset.savedAt,
-              ),
-            );
-            expect({ postId: post.postId, asset, assigned }).toEqual({ postId: post.postId, asset, assigned: true });
-          }
-        }
-      }),
-      { numRuns: PROPERTY_RUNS },
-    );
-  });
-
-  test('世代が入れ替わらない投稿では、どれかの差分が本文を書けたと報告すれば bodyWritten が残る (添付だけを再試行した差分や同時刻の別の ZIP で、書けた本文を未保存に戻さないため)。', () => {
-    // 世代が入れ替わる投稿で本文が落ちる例は、下の「到着順に依存する既知の挙動」で固定している
-    fc.assert(
-      fc.property(singleGenerationSequenceArb(), ({ reordered }) => {
-        const history = applyAll(reordered);
-        const postIds = new Set(reordered.flatMap((update) => (update.saved ?? []).map((input) => input.postId)));
-        expect((history?.saved ?? []).map((post) => post.postId).sort()).toEqual([...postIds].sort());
-        for (const post of history?.saved ?? []) {
-          const reported = savedInputs(reordered, post.postId).some((input) => input.bodyWritten);
-          expect({ postId: post.postId, bodyWritten: post.bodyWritten }).toEqual({
-            postId: post.postId,
-            bodyWritten: reported,
-          });
-        }
-      }),
-      { numRuns: PROPERTY_RUNS },
-    );
-  });
-
-  test('世代が入れ替わらない投稿では、各アセットは最も新しい時刻の結果を残し、同時刻で食い違えば written でない方を残す (最新の試行の失敗を古い保存済みで隠さず、書けた結果も落とさないため)。', () => {
-    // 別の世代に一度置き換えられると、その世代の新しい結果が消えることがあり、後から届いた古い written が残る。
-    // その既知の挙動は下の「到着順に依存する既知の挙動」で固定している
-    fc.assert(
-      fc.property(singleGenerationSequenceArb(), ({ reordered }) => {
-        const history = applyAll(reordered);
-        const postIds = [...new Set(reordered.flatMap((update) => (update.saved ?? []).map((input) => input.postId)))];
-        expect((history?.saved ?? []).map((post) => post.postId).sort()).toEqual(postIds.sort());
-        for (const post of history?.saved ?? []) {
-          const records = savedInputs(reordered, post.postId).flatMap((input) => input.assets);
-          const identities = [...new Set(records.map(identityKey))].sort();
-          expect(byIdentity(post.assets).map(identityKey)).toEqual(identities);
-          for (const asset of post.assets) {
-            const candidates = records.filter((record) => identityKey(record) === identityKey(asset));
-            const newestAt = Math.max(...candidates.map((record) => record.savedAt));
-            const newest = candidates.filter((record) => record.savedAt === newestAt);
-            const outcome = newest.some((record) => record.outcome === 'failed') ? 'failed' : 'written';
-            // 残った記録は、最も新しい時刻にその結果を報告した差分のどれかと同じである
-            const survivors = newest.filter((record) => record.outcome === outcome);
-            expect({ postId: post.postId, asset }).toEqual({
-              postId: post.postId,
-              asset:
-                survivors.find(
-                  (record) => record.zipName === asset.zipName && record.archiveName === asset.archiveName,
-                ) ?? survivors[0],
-            });
-          }
-        }
-      }),
-      { numRuns: PROPERTY_RUNS },
-    );
-  });
 });
 
 /*
- * 到着順で結果が変わることが分かっている入力の、今の結果を固定する。
+ * 同じ投稿に複数の世代の実績があっても、到着順によらず同じ保存実績になることを、例で固定する。
  *
- * マージは投稿ごとに 1 世代の実績しか持たず、勝つ世代が決まるたびに、負けた世代の記録は引き継がれる分を除いて捨てられる。
- * 引き継がれるのは、採番規則のバージョンが同じで、勝った世代に結果の無いアセットの名前だけで、`name-only` として残る。
- * そのため同じ投稿に複数の世代の実績があると、どの記録がどの順で出会うかで次のことが起きる。
- * - 残る世代自身の記録が別の世代に一度負け、`name-only` に落ちるか消える (1 番目と 6 番目の例)。
- *   消えた記録がその世代のより新しい `failed` なら、後から届いた同じ世代の古い `written` がそのまま残る
+ * 投稿ごとに 1 世代の実績しか持たないマージでは、勝つ世代が決まるたびに負けた世代の結果が捨てられ、
+ * どの記録がどの順で出会うかで次のことが起きていた。
+ * - 残る世代自身の記録が別の世代に一度負け、`name-only` に落ちるか消える (1 番目と 6 番目の例)
  * - 負けた世代の名前が、勝った世代に同じアセットの結果があるために捨てられる (2 番目と 4 番目の例)
- * - 負けた世代から引き継いだ `name-only` が、同じ世代のマージで時刻の新しい結果として扱われ、
- *   その世代自身の `written` と名前を上書きする (2 番目と 3 番目の例)
+ * - 負けた世代から引き継いだ `name-only` が、その世代自身の `written` と名前を上書きする (2 番目と 3 番目の例)
  * - バージョンの違う世代に一度負けた世代の名前が、残る世代に引き継がれずに消える (5 番目の例)
- * 時刻の順に届いても起きることがある (1 番目の例の ABC)。
- * 誤りの向きは、保存済みのものを未保存として扱う (再ダウンロードが増える)、archive 名を付け替える、
- * 最新の試行の失敗を古い保存済みで隠す、のいずれかである。残る `written` は、どれも残った世代の差分が
- * その ZIP で書けたと報告したものに限られる (上の性質のテストが確認している)。
- *
- * 許すか直すかは決まっていない。直すなら、ここの期待を到着順によらない値に書き換え、
- * 上の性質のテストに置いた除外と制限 (注釈でこの describe を指しているもの) を外す。
+ * 世代ごとに記録を持ち、残る世代をそこから導くので、全ての到着順で同じ値になる。
  */
-describe('到着順に依存する既知の挙動 (許すか直すかは未決定)', () => {
-  /** 3 件の差分の全ての到着順について、結果を到着順の名前で引けるようにする */
-  function resultsByOrder<T>(
-    updates: Readonly<Record<'A' | 'B' | 'C', CreatorHistoryUpdate>>,
-    pick: (history: CreatorHistory) => T,
-  ): Record<string, T> {
-    const orders = ['ABC', 'ACB', 'BAC', 'BCA', 'CAB', 'CBA'];
-    return Object.fromEntries(
-      orders.map((order) => {
-        const history = applyAll([...order].map((name) => updates[name as 'A' | 'B' | 'C']));
-        if (history === null) throw new Error('差分を適用したのに履歴が空です');
-        return [order, pick(history)];
-      }),
+describe('同じ投稿の複数の世代の実績は到着順によらない', () => {
+  /** 全ての到着順に並べた差分の列 */
+  function permutations<T>(items: readonly T[]): T[][] {
+    if (items.length <= 1) return [[...items]];
+    return items.flatMap((item, index) =>
+      permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [item, ...rest]),
     );
   }
 
-  function savedUpdate(at: number, post: Omit<SavedPost, 'postId' | 'savedAt' | 'assets'>, assetIds: string[]) {
+  /** 全ての到着順の結果を集め、重複を除いて返す。到着順によらなければ 1 種類になる */
+  function resultsOfAllOrders<T>(updates: readonly CreatorHistoryUpdate[], pick: (post: SavedPost) => T): T[] {
+    const orders = permutations(updates);
+    const results = orders.map((order) => {
+      const post = savedPostFor(applyAll(order), 'post-1');
+      if (post === undefined) throw new Error('差分を適用したのに保存実績がありません');
+      return pick(post);
+    });
+    // 到着順の数だけ結果があることを確かめる (空の列で「全て同じ」と読まないため)
+    expect(results.length).toBe(orders.length);
+    return [...new Map(results.map((result) => [JSON.stringify(result), result])).values()];
+  }
+
+  function savedUpdate(
+    at: number,
+    post: Omit<SavedGenerationUpdate, 'postId' | 'savedAt' | 'assets'>,
+    assetIds: string[],
+  ) {
     return {
       creatorId: CREATOR_ID,
       at,
@@ -810,7 +809,7 @@ describe('到着順に依存する既知の挙動 (許すか直すかは未決�
           postId: 'post-1',
           savedAt: at,
           assets: assetIds.map(
-            (assetId): SavedAsset => ({
+            (assetId): SavedResult => ({
               kind: 'image',
               assetId,
               archiveName: `${assetId}.png`,
@@ -835,143 +834,140 @@ describe('到着順に依存する既知の挙動 (許すか直すかは未決�
     };
   }
 
-  function outcomeOfX(history: CreatorHistory) {
-    const post = history.saved[0];
-    const x = post.assets.find((asset) => asset.assetId === 'x');
-    return { revision: post.revision, x: x === undefined ? null : [x.archiveName, x.outcome] };
-  }
-
-  test('同じ世代の実績の間の時刻に別世代の実績があると、その世代で書けた結果が name-only と未保存に落ちることがある。', () => {
-    // A と C は同じ世代 r1 で、その間の時刻に別世代 r2 の B がある。残る世代は最も新しい C の r1 である。
-    // A が書いた x と本文は、A が C より先に B と出会った到着順 (時刻の順の ABC と、BAC) でだけ失われる
-    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1 };
-    const updates = {
-      A: savedUpdate(100, { ...generation, revision: 'r1', bodyWritten: true }, ['x']),
-      B: savedUpdate(200, { ...generation, revision: 'r2', bodyWritten: false }, ['y']),
-      C: savedUpdate(300, { ...generation, revision: 'r1', bodyWritten: false }, ['z']),
-    };
-
-    const results = resultsByOrder(updates, (history) => {
-      const post = history.saved[0];
-      const x: string | undefined = post.assets.find((asset) => asset.assetId === 'x')?.outcome;
-      return { revision: post.revision, x, bodyWritten: post.bodyWritten };
-    });
-
-    const kept = { revision: 'r1', x: 'written', bodyWritten: true };
-    const lost = { revision: 'r1', x: 'name-only', bodyWritten: false };
-    expect(results).toEqual({ ABC: lost, ACB: kept, BAC: lost, BCA: kept, CAB: kept, CBA: kept });
-  });
-
-  test('同じ世代の実績の間の時刻に別世代が別の名前を割り当てると、残る世代の古い written とその名前が失われることがある。', () => {
-    // A と C は同じ世代 r1 で、その間の時刻に別世代 r2 の B がある。B は x に別の名前を割り当てている。
-    // ABC と BAC では A と B が先に出会い、B が勝つ。B 自身に x の結果があるので、A の x の結果は引き継がれない。
-    // BCA と CBA では、B から引き継いだ x の name-only (時刻 200) と A の x の written (時刻 100) が
-    // 同じ世代のマージで出会い、時刻の新しい name-only が残る。
-    // A が B より先に C とマージされる到着順 (ACB と CAB) でだけ A の結果と名前が残る
-    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
-    const updates = {
-      A: named(savedUpdate(100, { ...generation, revision: 'r1' }, ['x']), 'x-r1.png'),
-      B: named(savedUpdate(200, { ...generation, revision: 'r2' }, ['x']), 'x-r2.png'),
-      C: savedUpdate(300, { ...generation, revision: 'r1' }, []),
-    };
-
-    const results = resultsByOrder(updates, outcomeOfX);
-
-    const kept = { revision: 'r1', x: ['x-r1.png', 'written'] };
-    const replaced = { revision: 'r1', x: ['x-r2.png', 'name-only'] };
-    expect(results).toEqual({ ABC: replaced, ACB: kept, BAC: replaced, BCA: replaced, CAB: kept, CBA: replaced });
-  });
-
-  test('revision が null のより新しい実績から引き継いだ name-only が、残る世代の最新の written を上書きする。', () => {
-    // 残る世代は revision の分かっている r1 で、その最新の実績 C が x を書いている。
-    // B は C より新しいが revision が null なので負け、x の名前を name-only (時刻 300) として残す。
-    // それが C の x の written (時刻 200) と同じ世代のマージで出会う到着順 (ABC と BAC) でだけ、C の結果が失われる
-    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
-    const updates = {
-      A: savedUpdate(100, { ...generation, revision: 'r1' }, []),
-      B: named(savedUpdate(300, { ...generation, revision: null }, ['x']), 'x-unknown.png'),
-      C: named(savedUpdate(200, { ...generation, revision: 'r1' }, ['x']), 'x-r1.png'),
-    };
-
-    const results = resultsByOrder(updates, outcomeOfX);
-
-    const kept = { revision: 'r1', x: ['x-r1.png', 'written'] };
-    const replaced = { revision: 'r1', x: ['x-unknown.png', 'name-only'] };
-    expect(results).toEqual({ ABC: replaced, ACB: kept, BAC: replaced, BCA: kept, CAB: kept, CBA: kept });
-  });
-
-  test('revision が null の実績が割り当てた名前は、revision の分かっている古い実績に先に負けると、より新しい名前でも捨てられる。', () => {
-    // 残る世代は最も新しい C の r1 で、C は x を持たない。x の名前は A (null、時刻 200) と B (r2、時刻 100) が割り当てている。
-    // 名前だけの記録どうしでは後から割り当てた A の名前を残す規則だが、A が C より先に B と出会うと、
-    // revision の分かっている B が勝ち、B 自身の x の結果があるので A の名前は引き継がれない (ABC と BAC)
-    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
-    const updates = {
-      A: named(savedUpdate(200, { ...generation, revision: null }, ['x']), 'x-unknown.png'),
-      B: named(savedUpdate(100, { ...generation, revision: 'r2' }, ['x']), 'x-r2.png'),
-      C: savedUpdate(300, { ...generation, revision: 'r1' }, []),
-    };
-
-    const results = resultsByOrder(updates, outcomeOfX);
-
-    const kept = { revision: 'r1', x: ['x-unknown.png', 'name-only'] };
-    const dropped = { revision: 'r1', x: ['x-r2.png', 'name-only'] };
-    expect(results).toEqual({ ABC: dropped, ACB: kept, BAC: dropped, BCA: kept, CAB: kept, CBA: kept });
-  });
-
-  test('採番規則のバージョンが違う世代を間に挟むと、同じバージョンの古い世代の名前が残るかが到着順で変わる。', () => {
-    // A と C はバージョン 2 の別々の世代で、その間の時刻にバージョン 1 の B がある。残る世代は最も新しい C である。
-    // バージョンをまたぐ名前の引き継ぎはしないので、A が C より先に B と出会った到着順 (ABC と BAC) でだけ
-    // A が割り当てた x の名前が消える
-    const updates = {
-      A: savedUpdate(
-        100,
-        { archiveDirectory: 'post-1-dir', archiveFormatVersion: 2, revision: 'r1', bodyWritten: true },
-        ['x'],
-      ),
-      B: savedUpdate(
-        200,
-        { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, revision: 'r1', bodyWritten: true },
-        ['y'],
-      ),
-      C: savedUpdate(
-        300,
-        { archiveDirectory: 'post-1-dir', archiveFormatVersion: 2, revision: 'r2', bodyWritten: true },
-        ['z'],
-      ),
-    };
-
-    const results = resultsByOrder(updates, outcomeOfX);
-
-    const kept = { revision: 'r2', x: ['x.png', 'name-only'] };
-    const lost = { revision: 'r2', x: null };
-    expect(results).toEqual({ ABC: lost, ACB: kept, BAC: lost, BCA: kept, CAB: kept, CBA: kept });
-  });
-
-  test('世代の入れ替わりで同じ世代のより新しい failed が消えると、後から届いた古い written が残る。', () => {
-    // A、B、D は同じ世代 (バージョン 2) で、B (時刻 200) は A (時刻 100) が書いた x の再試行に失敗している。
-    // B と D の間の時刻にバージョン 1 の C がある。バージョンをまたぐ引き継ぎはしないので、B が C に置き換えられると
-    // B の failed は消える。その後に A が届くと、残る世代 D に A の x の written だけが入る
-    const generation = { archiveDirectory: 'post-1-dir', revision: 'r1', bodyWritten: true };
-    const failed = (update: CreatorHistoryUpdate): CreatorHistoryUpdate => ({
+  /** 差分の全アセットを書き込みに失敗したことにする */
+  function failed(update: CreatorHistoryUpdate): CreatorHistoryUpdate {
+    return {
       ...update,
       saved: update.saved?.map((post) => ({
         ...post,
         assets: post.assets.map((asset) => ({ ...asset, outcome: 'failed' as const })),
       })),
-    });
-    const A = savedUpdate(100, { ...generation, archiveFormatVersion: 2 }, ['x']);
-    const B = failed(savedUpdate(200, { ...generation, archiveFormatVersion: 2 }, ['x']));
-    const C = savedUpdate(300, { ...generation, archiveFormatVersion: 1 }, []);
-    const D = savedUpdate(400, { ...generation, archiveFormatVersion: 2 }, []);
-    const resultOf = (order: CreatorHistoryUpdate[]) => {
-      const history = applyAll(order);
-      if (history === null) throw new Error('差分を適用したのに履歴が空です');
-      return outcomeOfX(history);
     };
+  }
 
-    expect({ chronological: resultOf([A, B, C, D]), lateOldest: resultOf([B, C, D, A]) }).toEqual({
-      chronological: { revision: 'r1', x: null },
-      lateOldest: { revision: 'r1', x: ['x.png', 'written'] },
-    });
+  function outcomeOfX(post: SavedPost) {
+    const x = post.assets.find((asset) => asset.assetId === 'x');
+    return { revision: post.revision, x: x === undefined ? null : [x.archiveName, x.outcome, x.zipName] };
+  }
+
+  test('同じ世代の実績の間の時刻に別世代の実績があっても、その世代で書けた結果と本文は残る。', () => {
+    // A と C は同じ世代 r1 で、その間の時刻に別世代 r2 の B がある。残る世代は最も新しい C の r1 で、
+    // r1 の記録は A と C のマージなので、A が書いた x と本文が残る
+    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1 };
+    const updates = [
+      savedUpdate(100, { ...generation, revision: 'r1', bodyWritten: true }, ['x']),
+      savedUpdate(200, { ...generation, revision: 'r2', bodyWritten: false }, ['y']),
+      savedUpdate(300, { ...generation, revision: 'r1', bodyWritten: false }, ['z']),
+    ];
+
+    const results = resultsOfAllOrders(updates, (post) => ({
+      revision: post.revision,
+      x: post.assets.find((asset) => asset.assetId === 'x')?.outcome,
+      bodyWritten: post.bodyWritten,
+    }));
+
+    expect(results).toEqual([{ revision: 'r1', x: 'written', bodyWritten: true }]);
+  });
+
+  test('同じ世代の実績の間の時刻に別世代が別の名前を割り当てても、残る世代の written とその名前は残る。', () => {
+    // r1 の記録が x の結果 (A) を持つので、B が r2 で割り当てた名前で上書きしない
+    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
+    const updates = [
+      named(savedUpdate(100, { ...generation, revision: 'r1' }, ['x']), 'x-r1.png'),
+      named(savedUpdate(200, { ...generation, revision: 'r2' }, ['x']), 'x-r2.png'),
+      savedUpdate(300, { ...generation, revision: 'r1' }, []),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r1', x: ['x-r1.png', 'written', 'zip-100.zip'] }]);
+  });
+
+  test('revision が null のより新しい実績の名前は、残る世代の最新の written を上書きしない。', () => {
+    // 残る世代は revision の分かっている r1 で、その最新の実績 C が x を書いている。
+    // B は C より新しいが revision が null なので負け、r1 が x の結果を持つので B の名前は使わない
+    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
+    const updates = [
+      savedUpdate(100, { ...generation, revision: 'r1' }, []),
+      named(savedUpdate(300, { ...generation, revision: null }, ['x']), 'x-unknown.png'),
+      named(savedUpdate(200, { ...generation, revision: 'r1' }, ['x']), 'x-r1.png'),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r1', x: ['x-r1.png', 'written', 'zip-200.zip'] }]);
+  });
+
+  test('残る世代が持たないアセットには、別の世代が割り当てた名前のうち最も新しいものを残す。', () => {
+    // 残る世代は最も新しい C の r1 で、C は x を持たない。x の名前は A (null、時刻 200) と B (r2、時刻 100) が
+    // 割り当てている。revision の分かっている B が A に勝つかどうかによらず、新しい A の名前を残す
+    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
+    const updates = [
+      named(savedUpdate(200, { ...generation, revision: null }, ['x']), 'x-unknown.png'),
+      named(savedUpdate(100, { ...generation, revision: 'r2' }, ['x']), 'x-r2.png'),
+      savedUpdate(300, { ...generation, revision: 'r1' }, []),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r1', x: ['x-unknown.png', 'name-only', 'zip-200.zip'] }]);
+  });
+
+  test('採番規則のバージョンが違う世代を間に挟んでも、同じバージョンの古い世代の名前は残る。', () => {
+    // A と C はバージョン 2 の別々の世代で、その間の時刻にバージョン 1 の B がある。残る世代は最も新しい C で、
+    // C は x を持たないので、同じバージョンの A の名前を引き継ぐ。バージョン 1 の B の名前は使わない
+    const updates = [
+      savedUpdate(100, { archiveDirectory: 'post-1-dir', archiveFormatVersion: 2, revision: 'r1', bodyWritten: true }, [
+        'x',
+      ]),
+      named(
+        savedUpdate(
+          200,
+          { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, revision: 'r1', bodyWritten: true },
+          ['x'],
+        ),
+        'x-v1.png',
+      ),
+      savedUpdate(300, { archiveDirectory: 'post-1-dir', archiveFormatVersion: 2, revision: 'r2', bodyWritten: true }, [
+        'z',
+      ]),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r2', x: ['x.png', 'name-only', 'zip-100.zip'] }]);
+  });
+
+  test('世代が入れ替わっても、残る世代の最新の failed は古い written に隠されない (採番規則のバージョンが時刻の途中で戻る入力)。', () => {
+    // A、B、D は同じ世代 (バージョン 2) で、B (時刻 200) は A (時刻 100) が書いた x の再試行に失敗している。
+    // B と D の間の時刻にバージョン 1 の C がある。残る世代は D の世代で、x の最も新しい結果は B の failed である
+    const generation = { archiveDirectory: 'post-1-dir', revision: 'r1', bodyWritten: true };
+    const updates = [
+      savedUpdate(100, { ...generation, archiveFormatVersion: 2 }, ['x']),
+      failed(savedUpdate(200, { ...generation, archiveFormatVersion: 2 }, ['x'])),
+      savedUpdate(300, { ...generation, archiveFormatVersion: 1 }, []),
+      savedUpdate(400, { ...generation, archiveFormatVersion: 2 }, []),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r1', x: ['x.png', 'failed', 'zip-200.zip'] }]);
+  });
+
+  test('世代が入れ替わっても、残る世代の最新の failed は古い written に隠されない (採番規則のバージョンが変わらない入力)。', () => {
+    // 前の試験の C を同じバージョンの別の revision にし、C と同じ世代で x を書いた時刻 50 の実績 E を加える。
+    // 残る世代は A、B、D の世代 (r1) で、x の最も新しい結果は B の failed である
+    const generation = { archiveDirectory: 'post-1-dir', archiveFormatVersion: 1, bodyWritten: true };
+    const updates = [
+      savedUpdate(50, { ...generation, revision: 'r2' }, ['x']),
+      savedUpdate(100, { ...generation, revision: 'r1' }, ['x']),
+      failed(savedUpdate(200, { ...generation, revision: 'r1' }, ['x'])),
+      savedUpdate(300, { ...generation, revision: 'r2' }, []),
+      savedUpdate(400, { ...generation, revision: 'r1' }, []),
+    ];
+
+    const results = resultsOfAllOrders(updates, outcomeOfX);
+
+    expect(results).toEqual([{ revision: 'r1', x: ['x.png', 'failed', 'zip-200.zip'] }]);
   });
 });

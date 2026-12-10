@@ -3,8 +3,8 @@ import type {
   CatalogPost,
   CreatorHistoryUpdate,
   HistoryAsset,
-  SavedAsset,
-  SavedPost,
+  SavedGenerationUpdate,
+  SavedResult,
   ScanRecord,
 } from '../history-record';
 import { ARCHIVE_FORMAT_VERSION } from './archive-path';
@@ -120,8 +120,8 @@ export function buildSavedPosts(
   listedRevisions: ReadonlyMap<string, string | null>,
   zipName: string,
   savedAt: number,
-): SavedPost[] {
-  const byPostIndex = new Map<number, SavedAsset[]>();
+): SavedGenerationUpdate[] {
+  const byPostIndex = new Map<number, SavedResult[]>();
   for (const asset of assets) {
     if (asset.outcome === 'skipped') continue;
     const post = manifest.posts[asset.postIndex];
