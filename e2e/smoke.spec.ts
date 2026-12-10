@@ -94,14 +94,24 @@ test('FANBOX creator ページ: 収集から ZIP 生成まで完走する', asyn
       const key = `fbdlHistory:${creatorId}`;
       const stored = await chrome.storage.local.get(key);
       const record = stored[key] as
-        | { catalog?: unknown[]; saved?: { assets?: { outcome?: string }[] }[]; scan?: { completedFullScan?: boolean } }
+        | {
+            schemaVersion?: number;
+            catalog?: unknown[];
+            saved?: { generations?: { assets?: { outcome?: string }[] }[] }[];
+            scan?: { completedFullScan?: boolean };
+          }
         | undefined;
       return {
+        schemaVersion: record?.schemaVersion ?? null,
         catalogCount: record?.catalog?.length ?? 0,
         savedCount: record?.saved?.length ?? 0,
         writtenCount:
           record?.saved?.reduce(
-            (total, post) => total + (post.assets ?? []).filter((asset) => asset.outcome === 'written').length,
+            (total, post) =>
+              total +
+              (post.generations ?? [])
+                .flatMap((generation) => generation.assets ?? [])
+                .filter((asset) => asset.outcome === 'written').length,
             0,
           ) ?? 0,
         completedFullScan: record?.scan?.completedFullScan ?? null,
@@ -109,6 +119,7 @@ test('FANBOX creator ページ: 収集から ZIP 生成まで完走する', asyn
     }, CREATOR_ID);
 
     expect(history).toEqual({
+      schemaVersion: 2,
       catalogCount: 2,
       savedCount: 2,
       // 取得系のエントリ (カバー + 本文アセット) の数。投稿ディレクトリ直下の生成物

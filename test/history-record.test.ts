@@ -412,7 +412,9 @@ describe('履歴のマージ', () => {
       { ...makeSavedAsset('asset-2', 'written'), archiveName: 'SAME.PNG' },
     ]);
 
-    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [post] }))).toThrow();
+    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [post] }))).toThrow(
+      /凍結名のアセットが投稿の中で衝突しています/,
+    );
   });
 
   test('別々の差分がマージされて初めて衝突する凍結名も例外にする (更新のたびに組全体を確かめないと衝突を作れるため)。', () => {
@@ -420,14 +422,79 @@ describe('履歴のマージ', () => {
     const second = makeSavedPost('post-1', [{ ...makeSavedAsset('asset-2', 'written'), archiveName: 'SAME.PNG' }]);
     const current = mergeCreatorHistory(null, makeUpdate({ saved: [first] }));
 
-    expect(() => mergeCreatorHistory(current, makeUpdate({ saved: [second] }))).toThrow();
+    expect(() => mergeCreatorHistory(current, makeUpdate({ saved: [second] }))).toThrow(
+      /凍結名のアセットが投稿の中で衝突しています/,
+    );
+  });
+
+  test('残る世代の名前と、他の世代から加える name-only の名前が衝突する組も例外にし、そう記録された履歴は読まない (allocator に渡るのは導いた名前の組だから)。', () => {
+    const older = makeSavedPost('post-1', [{ ...makeSavedAsset('asset-1', 'written', 100), archiveName: 'SAME.PNG' }], {
+      revision: 'r1',
+      savedAt: 100,
+    });
+    const newer = makeSavedPost('post-1', [{ ...makeSavedAsset('asset-2', 'written', 200), archiveName: 'same.png' }], {
+      revision: 'r2',
+      savedAt: 200,
+    });
+    const current = mergeCreatorHistory(null, makeUpdate({ saved: [older] }));
+    // マージを経ずに 2 つの世代を持たせた、保存されている値
+    const { postId: _postId, ...newerGeneration } = newer;
+    const stored = {
+      ...current,
+      saved: [{ ...current.saved[0], generations: [newerGeneration, ...current.saved[0].generations] }],
+    };
+
+    expect(() => mergeCreatorHistory(current, makeUpdate({ saved: [newer] }))).toThrow(
+      /凍結名のアセットが投稿の中で衝突しています/,
+    );
+    expect(decodeCreatorHistory(JSON.parse(JSON.stringify(stored)), 'creator-1')).toBeNull();
+    // 名前が衝突しなければ同じ形の記録を読める (拒否の理由が衝突だけであることを確かめる)
+    const renamed = {
+      ...stored,
+      saved: [
+        {
+          ...stored.saved[0],
+          generations: [
+            { ...newerGeneration, assets: [{ ...newerGeneration.assets[0], archiveName: 'other.png' }] },
+            ...current.saved[0].generations,
+          ],
+        },
+      ],
+    };
+    expect(decodeCreatorHistory(JSON.parse(JSON.stringify(renamed)), 'creator-1')).not.toBeNull();
+  });
+
+  test('同じ世代で保存時刻と結果が同じ記録は、archive 名を UTF-16 の符号単位の順で比べて小さい方を残す (実行環境のロケールで残る名前が変わらないため)。', () => {
+    const upper = makeSavedPost('post-1', [
+      { ...makeSavedAsset('asset-1', 'written'), archiveName: 'Z.png', zipName: 'a.zip' },
+    ]);
+    const lower = makeSavedPost('post-1', [
+      { ...makeSavedAsset('asset-1', 'written'), archiveName: 'a.png', zipName: 'b.zip' },
+    ]);
+
+    const upperFirst = mergeCreatorHistory(
+      mergeCreatorHistory(null, makeUpdate({ saved: [upper] })),
+      makeUpdate({ saved: [lower] }),
+    );
+    const lowerFirst = mergeCreatorHistory(
+      mergeCreatorHistory(null, makeUpdate({ saved: [lower] })),
+      makeUpdate({ saved: [upper] }),
+    );
+
+    // 'Z' (U+005A) は 'a' (U+0061) より小さい。ロケールの照合順では 'a' が先になる
+    expect([viewOf(upperFirst)[0].assets[0].archiveName, viewOf(lowerFirst)[0].assets[0].archiveName]).toEqual([
+      'Z.png',
+      'Z.png',
+    ]);
   });
 
   test('大文字小文字だけが違う投稿ディレクトリの組も例外にする (展開時に一方が他方を上書きするため)。', () => {
     const first = makeSavedPost('post-1', [], { archiveDirectory: 'same' });
     const second = makeSavedPost('post-2', [], { archiveDirectory: 'SAME' });
 
-    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [first, second] }))).toThrow();
+    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [first, second] }))).toThrow(
+      /凍結名の投稿ディレクトリが衝突しています/,
+    );
   });
 
   test('世代の違う保存実績は新しい方だけを残す (遅れて届いた古い差分で新しい世代の実績を消さないため)。', () => {
@@ -593,13 +660,13 @@ describe('履歴のマージ', () => {
   test('同じ postId が二度現れる差分は例外にする (適用回数で結果が変わる曖昧な入力を受け取らないため)。', () => {
     const update = makeUpdate({ catalog: [makeCatalogPost('post-1'), makeCatalogPost('post-1')] });
 
-    expect(() => mergeCreatorHistory(null, update)).toThrow();
+    expect(() => mergeCreatorHistory(null, update)).toThrow(/同じ postId のカタログが複数あります/);
   });
 
   test('同じアセットが二度現れる差分は例外にする (適用回数で残るアセットが変わる曖昧な入力を受け取らないため)。', () => {
     const post = makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written'), makeSavedAsset('asset-1', 'failed')]);
 
-    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [post] }))).toThrow();
+    expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [post] }))).toThrow(/同じアセットが複数あります/);
   });
 
   test('入力を深く凍結してもマージでき元の catalog と saved が変わらない (共有された履歴を破壊せず安全に再利用するため)。', () => {
@@ -856,7 +923,7 @@ describe('履歴レコードの復号', () => {
     }
   });
 
-  test('保存形式 2 の記録は、世代の数が上限を超えていても読み、次のマージで上限まで減らす (上限を変えた別の版の拡張が書いた記録を丸ごと捨てないため)。', () => {
+  test('保存形式 2 の記録は、世代の数が上限を超えていても読み、その投稿に次の保存実績が届いたときに上限まで減らす (上限を変えた別の版の拡張が書いた記録を丸ごと捨てないため)。', () => {
     const base = storedRichHistory(2);
     const [record] = base.saved;
     const [generation] = record.generations as Record<string, unknown>[];
@@ -875,6 +942,87 @@ describe('履歴レコードの復号', () => {
 
     expect(decoded.saved[0].generations).toHaveLength(MAX_SAVED_GENERATIONS + 1);
     expect(merged.saved[0].generations).toHaveLength(MAX_SAVED_GENERATIONS);
+  });
+
+  test('保存形式 2 の記録は、世代を順位の高い順、アセットと退避した名前を正規の順に並べ替えて読む (保存された並びの違いで、同じ記録を別の値として扱わないため)。', () => {
+    const base = storedRichHistory(2);
+    const asset = (assetId: string) => ({ ...makeSavedAsset(assetId, 'written', 100), zipName: 'old.zip' });
+    const generation = (revision: string, savedAt: number) => ({
+      archiveDirectory: 'post-1-directory',
+      revision,
+      archiveFormatVersion: 2,
+      savedAt,
+      bodyWritten: true,
+      assets: [asset('b'), asset('a')],
+    });
+    const name = (archiveFormatVersion: number, assetId: string) => ({
+      kind: 'image',
+      assetId,
+      archiveFormatVersion,
+      archiveName: `${assetId}-v${archiveFormatVersion}.png`,
+      zipName: 'older.zip',
+      savedAt: 50,
+      outcome: 'written',
+    });
+    const stored = {
+      ...base,
+      saved: [
+        {
+          postId: 'post-1',
+          generations: [generation('r1', 100), generation('r2', 200)],
+          retainedNames: [name(10, 'c'), name(2, 'd'), name(2, 'c')],
+        },
+      ],
+    };
+
+    const decoded = decodeCreatorHistory(stored, 'creator-1');
+
+    expect(decoded?.saved[0].generations.map((item) => [item.revision, item.assets.map((a) => a.assetId)])).toEqual([
+      ['r2', ['a', 'b']],
+      ['r1', ['a', 'b']],
+    ]);
+    // バージョンは数値の順に並べる (文字列の順なら 10 が 2 より先になる)
+    expect(decoded?.saved[0].retainedNames.map((item) => [item.archiveFormatVersion, item.assetId])).toEqual([
+      [2, 'c'],
+      [2, 'd'],
+      [10, 'c'],
+    ]);
+  });
+
+  test('保存形式 1 から移した記録に新しい世代の差分を適用すると、新しい世代が残り、移した結果と名前は name-only の名前として残る (移行の後も一度割り当てた名前を保つため)。', () => {
+    const legacyPost = {
+      postId: 'post-1',
+      archiveDirectory: 'post-1-directory',
+      revision: 'revision-1',
+      archiveFormatVersion: 1,
+      savedAt: 200,
+      bodyWritten: true,
+      assets: [
+        { kind: 'image', assetId: 'a', archiveName: 'a.png', outcome: 'written', zipName: 'v1.zip', savedAt: 200 },
+        { kind: 'image', assetId: 'b', archiveName: 'b.png', outcome: 'name-only', zipName: 'v0.zip', savedAt: 100 },
+      ],
+    };
+    const migrated = decodeCreatorHistory({ ...storedRichHistory(1), saved: [legacyPost] }, 'creator-1');
+    if (migrated === null) throw new Error('保存形式 1 の履歴を読めませんでした');
+
+    const merged = mergeCreatorHistory(
+      migrated,
+      makeUpdate({
+        at: 300,
+        saved: [
+          makeSavedPost('post-1', [makeSavedAsset('c', 'written', 300)], { revision: 'revision-2', savedAt: 300 }),
+        ],
+      }),
+    );
+
+    expect(viewOf(merged)[0].revision).toBe('revision-2');
+    expect(
+      viewOf(merged)[0].assets.map((asset) => [asset.assetId, asset.archiveName, asset.outcome, asset.zipName]),
+    ).toEqual([
+      ['a', 'a.png', 'name-only', 'v1.zip'],
+      ['b', 'b.png', 'name-only', 'v0.zip'],
+      ['c', 'c.png', 'written', 'archive.zip'],
+    ]);
   });
 
   test('catalog 内に復号できないアセットが一つでもあれば配列全体を null にする (欠けたカタログを完全な履歴として扱わないため)。', () => {
@@ -1037,6 +1185,22 @@ describe('履歴レコードの復号', () => {
           assets: [{ ...firstAsset(generation), archiveName: bad }],
         }));
         const withBadDirectory = patchGeneration(value, (generation) => ({ ...generation, archiveDirectory: bad }));
+        if (format === 2) {
+          const retained = {
+            kind: 'image',
+            assetId: 'retained',
+            archiveFormatVersion: 1,
+            archiveName: bad,
+            zipName: 'old.zip',
+            savedAt: 1,
+            outcome: 'written',
+          };
+          const withBadRetainedName = { ...value, saved: [{ ...value.saved[0], retainedNames: [retained] }] };
+          expect({ bad, decoded: decodeCreatorHistory(withBadRetainedName, 'creator-1') }).toEqual({
+            bad,
+            decoded: null,
+          });
+        }
         expect({ format, bad, decoded: decodeCreatorHistory(withBadAsset, 'creator-1') }).toEqual({
           format,
           bad,
@@ -1112,10 +1276,29 @@ describe('差分とメッセージの復号', () => {
   });
 
   test('正常な差分は同じ内容へ復号でき historyApply として受け付ける (通常の書き込み経路を塞がないため)。', () => {
-    const update = makeUpdate({ catalog: [makeCatalogPost('post-1')], scan: makeScan() });
+    const update = makeUpdate({
+      catalog: [makeCatalogPost('post-1')],
+      saved: [makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written'), makeSavedAsset('asset-2', 'failed')])],
+      scan: makeScan(),
+    });
 
     expect(decodeCreatorHistoryUpdate(JSON.parse(JSON.stringify(update)))).toEqual(update);
     expect(decodeHistoryMessage({ type: 'historyApply', update })).toEqual({ type: 'historyApply', update });
+  });
+
+  test('保存実績の差分に bodyWritten が無いか、name-only のアセットがあれば復号できない (書いていない本文や名前だけの記録を書けた結果として受け取らないため)。', () => {
+    const { bodyWritten: _bodyWritten, ...withoutBody } = makeSavedPost('post-1', [
+      makeSavedAsset('asset-1', 'written'),
+    ]);
+    const nameOnly = {
+      ...makeSavedPost('post-1'),
+      assets: [{ ...makeSavedAsset('asset-1', 'written'), outcome: 'name-only' }],
+    };
+
+    for (const [kind, post] of Object.entries({ withoutBody, nameOnly })) {
+      const update = { creatorId: 'creator-1', at: 100, saved: [post] };
+      expect({ kind, decoded: decodeCreatorHistoryUpdate(update) }).toEqual({ kind, decoded: null });
+    }
   });
 });
 

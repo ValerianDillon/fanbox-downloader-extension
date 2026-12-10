@@ -790,8 +790,11 @@ describe('同じ投稿の複数の世代の実績は到着順によらない', (
       if (post === undefined) throw new Error('差分を適用したのに保存実績がありません');
       return pick(post);
     });
-    // 到着順の数だけ結果があることを確かめる (空の列で「全て同じ」と読まないため)
-    expect(results.length).toBe(orders.length);
+    // 全ての到着順 (差分の数の階乗通りの異なる並び) を適用したことを確かめる。一部の並びしか作らない
+    // 不具合があると、到着順に依存する入力でも結果が 1 種類に見える
+    const factorial = updates.reduce((product, _, index) => product * (index + 1), 1);
+    const distinctOrders = new Set(orders.map((order) => order.map((update) => updates.indexOf(update)).join(',')));
+    expect(distinctOrders.size).toBe(factorial);
     return [...new Map(results.map((result) => [JSON.stringify(result), result])).values()];
   }
 

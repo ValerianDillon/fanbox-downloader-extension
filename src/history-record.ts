@@ -228,7 +228,7 @@ export type SavedPostRecord = {
  *
  * 順位の上位からこの数だけ残し、それより下の世代は結果を捨てて名前だけを退避する。
  * 残る世代 (順位の最上位) は捨てられない。上限で捨てた世代に後から差分が届いて上位に戻ると、
- * 捨てた時点までのその世代の結果は名前としてしか残らない (到着順に依存する唯一の経路)。
+ * 捨てた時点までのその世代の結果は名前としてしか残らない (上限によって到着順に依存する唯一の経路)。
  * それが起きるのは、1 つのタブを開いたまま同じ投稿の編集と保存がこの数だけ繰り返された後に、
  * そのタブがその投稿を保存したときである。
  */
@@ -500,8 +500,11 @@ function retainedNameKey(name: RetainedName): string {
   return JSON.stringify([name.archiveFormatVersion, assetIdentity(name)]);
 }
 
+/** 退避した名前の正規の並び。採番規則のバージョンの小さい順、次に identity 順 */
 function byRetainedNameKey(names: readonly RetainedName[]): RetainedName[] {
-  return [...names].sort((a, b) => compareStrings(retainedNameKey(a), retainedNameKey(b)));
+  return [...names].sort(
+    (a, b) => a.archiveFormatVersion - b.archiveFormatVersion || compareStrings(assetIdentity(a), assetIdentity(b)),
+  );
 }
 
 /**
@@ -712,7 +715,7 @@ function optionalString(value: unknown): string | null | undefined {
  * 通すと安全側に見えるが、それでは「値が壊れている」ことに気付けない。失敗にすれば履歴ごと
  * 捨てられ、再ダウンロードになる。
  * そのまま既知の revision として通してはいけない — 編集の前後がどちらも空文字なら
- * `generationKey` が同じ世代と判定し、`revision` が `null` 同士を別世代にした意味が失われる。
+ * `generationKey` が同じ世代と判定し、編集の前後を別の世代として区別できなくなる。
  *
  * 日時としての形式までは検証しない。値は突き合わせにしか使わない不透明な文字列であり
  * (Issue #56)、FANBOX が形式を変えたときに全 creator の履歴が一斉に読めなくなる代償に見合わない。
@@ -793,11 +796,12 @@ function decodeSavedAsset(value: unknown): SavedAsset | null {
  * 保存実績の投稿 1 件を、1 世代の形 (`SavedPost`) で復号する。
  *
  * 保存形式 1 の記録と、content script が送る差分の両方がこの形である。
+ * @param bodyWrittenDefault `bodyWritten` が無いときに使う値。無ければ復号失敗にする
  */
-function decodeSavedPost(value: unknown): SavedPost | null {
+function decodeSavedPost(value: unknown, bodyWrittenDefault?: boolean): SavedPost | null {
   if (!isRecord(value)) return null;
   if (typeof value.postId !== 'string' || value.postId === '') return null;
-  const generation = decodeGenerationFields(value, true);
+  const generation = decodeGenerationFields(value, bodyWrittenDefault);
   if (generation === null) return null;
   const assets = decodeArray(value.assets, decodeSavedAsset);
   if (assets === null || hasDuplicate(assets, assetIdentity)) return null;
@@ -870,7 +874,7 @@ function decodeRetainedName(value: unknown): RetainedName | null {
 /**
  * 保存形式 2 の投稿の記録を復号する。
  *
- * 世代の数が上限を超える記録は捨てずに読む (次のマージで上限まで捨てる)。上限を将来変えたときに、
+ * 世代の数が上限を超える記録は捨てずに読む (その投稿に次の保存実績が届いたときに上限まで捨てる)。上限を将来変えたときに、
  * 古いバージョンの拡張が新しいバージョンの記録を丸ごと捨てないためである。
  */
 function decodeSavedPostRecord(value: unknown): SavedPostRecord | null {
@@ -907,7 +911,12 @@ function recordOfLegacySavedPost({ postId, assets, ...generation }: SavedPost): 
   };
 }
 
-/** 差分の投稿 1 件を復号する。差分は 1 回の ZIP の書き込みなので、名前だけの記録を持たない */
+/**
+ * 差分の投稿 1 件を復号する。差分は 1 回の ZIP の書き込みなので、名前だけの記録を持たない。
+ *
+ * `bodyWritten` は必須にする。保存形式 1 の移行の既定値 (保存済み) を当てはめると、本文を含めなかった
+ * 保存の差分から項目が欠けたときに、書いていない本文を保存済みとして記録する。
+ */
 function decodeSavedGenerationUpdate(value: unknown): SavedGenerationUpdate | null {
   const post = decodeSavedPost(value);
   if (post === null || !post.assets.every(isResult)) return null;
@@ -975,7 +984,8 @@ export function decodeCreatorHistory(value: unknown, expectedCreatorId: string):
   const catalog = decodeArray(value.catalog, decodeCatalogPost);
   const saved =
     value.schemaVersion === LEGACY_HISTORY_SCHEMA_VERSION
-      ? decodeArray(value.saved, decodeSavedPost)?.map(recordOfLegacySavedPost)
+      ? // 保存形式 1 を書いたバージョンの拡張は常に本文を保存していたので、`bodyWritten` の無い記録は保存済みとして移す
+        decodeArray(value.saved, (item) => decodeSavedPost(item, true))?.map(recordOfLegacySavedPost)
       : decodeArray(value.saved, decodeSavedPostRecord);
   if (catalog === null || saved === null || saved === undefined) return null;
   if (hasDuplicate(catalog, (post) => post.postId) || hasDuplicate(saved, (post) => post.postId)) return null;
