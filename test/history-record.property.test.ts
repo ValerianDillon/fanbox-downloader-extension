@@ -4,7 +4,6 @@ import {
   type CatalogPost,
   type CreatorHistory,
   type CreatorHistoryUpdate,
-  compactSavedRecords,
   type HistoryAsset,
   type HistoryAssetKind,
   MAX_SAVED_GENERATIONS,
@@ -627,22 +626,6 @@ describe('履歴のマージの性質', () => {
               expect({ postId: post.postId, asset, assigned }).toEqual({ postId: post.postId, asset, assigned: true });
             }
           }
-        },
-      ),
-      { numRuns: PROPERTY_RUNS },
-    );
-  });
-
-  test('保存実績の記録を縮めても、導いた保存実績は変わらない (容量の予算を超えた creator の記録を縮めても差分判定と凍結名を変えないため)。', () => {
-    fc.assert(
-      fc.property(
-        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
-        ({ reordered }) => {
-          const history = applyAll(reordered);
-          if (history === null) throw new Error('差分を適用していません');
-          const compacted = compactSavedRecords(history);
-          expect(compacted.saved.every((record) => record.generations.length === 1)).toBe(true);
-          expect(savedPosts(compacted)).toEqual(savedPosts(history));
         },
       ),
       { numRuns: PROPERTY_RUNS },

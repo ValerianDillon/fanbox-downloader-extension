@@ -753,6 +753,30 @@ describe('投稿ごとの世代の上限', () => {
   /** x を持たない、より新しい 4 つの世代 */
   const newerGenerations = [200, 300, 400, 500].map((savedAt) => generationUpdate(`o${savedAt}`, savedAt));
 
+  test('上限を超えたときは順位の高い 4 世代を残し、revision の分かっている世代より新しくても revision が null の世代を先に捨てる (残る世代と同じ順位で残す世代を選ぶため)。', () => {
+    const known = [100, 200, 300, 400].map((savedAt) => generationUpdate(`r${savedAt}`, savedAt));
+    const unknownRevision = makeUpdate({
+      at: 500,
+      saved: [makeSavedPost('post-1', [makeSavedAsset('x', 'written', 500)], { revision: null, savedAt: 500 })],
+    });
+
+    const results = [
+      [...known, unknownRevision],
+      [unknownRevision, ...known],
+    ].map((order) => {
+      const record = applyInOrder(order).saved[0];
+      return [
+        record.generations.map((generation) => generation.revision),
+        record.retainedNames.map((name) => name.assetId),
+      ];
+    });
+
+    expect(results).toEqual([
+      [['r400', 'r300', 'r200', 'r100'], ['x']],
+      [['r400', 'r300', 'r200', 'r100'], ['x']],
+    ]);
+  });
+
   test('上限を超えた世代は順位の低い方から記録を捨て、そのアセットの名前を元の結果とともに退避する (記録が世代の数だけ増え続けず、割り当てた名前は失わないため)。', () => {
     const oldest = generationUpdate('old', 100, [{ assetId: 'x' }]);
 
@@ -1055,6 +1079,50 @@ describe('履歴レコードの復号', () => {
       ['a', 'a.png', 'name-only', 'v1.zip'],
       ['b', 'b.png', 'name-only', 'v0.zip'],
       ['c', 'c.png', 'written', 'archive.zip'],
+    ]);
+  });
+
+  test('保存形式 1 から移した name-only の名前と、同じ時刻に別の世代が書いた名前があれば、書いた名前を残る世代に引き継ぐ (移した名前も他の記録と同じ順で選び、到着順で名前を変えないため)。', () => {
+    const legacyPost = {
+      postId: 'post-1',
+      archiveDirectory: 'post-1-directory',
+      revision: 'revision-1',
+      archiveFormatVersion: 1,
+      savedAt: 200,
+      assets: [
+        { kind: 'image', assetId: 'a', archiveName: 'a.png', outcome: 'written', zipName: 'v1.zip', savedAt: 200 },
+        { kind: 'image', assetId: 'b', archiveName: 'b-1.png', outcome: 'name-only', zipName: 'v0.zip', savedAt: 100 },
+      ],
+    };
+    const migrated = decodeCreatorHistory({ ...storedRichHistory(1), saved: [legacyPost] }, 'creator-1');
+    if (migrated === null) throw new Error('保存形式 1 の履歴を読めませんでした');
+    // 名前の順だけなら移した b-1.png が先になる。同時刻なら written を name-only より先に選ぶ
+    const sameTimeWritten = makeUpdate({
+      at: 100,
+      saved: [
+        makeSavedPost('post-1', [{ ...makeSavedAsset('b', 'written', 100), archiveName: 'b-2.png' }], {
+          revision: 'revision-0',
+          savedAt: 100,
+        }),
+      ],
+    });
+    const newer = makeUpdate({
+      at: 300,
+      saved: [makeSavedPost('post-1', [makeSavedAsset('c', 'written', 300)], { revision: 'revision-2', savedAt: 300 })],
+    });
+
+    const results = [
+      [sameTimeWritten, newer],
+      [newer, sameTimeWritten],
+    ].map((order) => {
+      const merged = order.reduce((history, update) => mergeCreatorHistory(history, update), migrated);
+      const b = viewOf(merged)[0].assets.find((asset) => asset.assetId === 'b');
+      return [viewOf(merged)[0].revision, b?.archiveName, b?.outcome];
+    });
+
+    expect(results).toEqual([
+      ['revision-2', 'b-2.png', 'name-only'],
+      ['revision-2', 'b-2.png', 'name-only'],
     ]);
   });
 

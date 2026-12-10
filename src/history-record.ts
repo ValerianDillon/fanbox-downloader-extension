@@ -597,23 +597,6 @@ function recordOfUpdate({ postId, ...generation }: SavedGenerationUpdate): Saved
  * 旧規則のものが紛れる)。
  */
 export function savedPostOf(record: SavedPostRecord): SavedPost {
-  const { winner, carried } = survivingGeneration(record);
-  return {
-    postId: record.postId,
-    archiveDirectory: winner.archiveDirectory,
-    revision: winner.revision,
-    archiveFormatVersion: winner.archiveFormatVersion,
-    savedAt: winner.savedAt,
-    bodyWritten: winner.bodyWritten,
-    assets: byAssetIdentity([
-      ...winner.assets,
-      ...carried.map(({ archiveFormatVersion: _version, ...name }): SavedAsset => ({ ...name, outcome: 'name-only' })),
-    ]),
-  };
-}
-
-/** 残る世代と、その世代に `name-only` として加える名前 (退避した名前の形のまま) を求める */
-function survivingGeneration(record: SavedPostRecord): { winner: SavedGeneration; carried: RetainedName[] } {
   const [winner, ...others] = [...record.generations].sort(compareGenerationRank);
   if (winner === undefined) throw new Error(`保存実績の記録に世代がありません (${record.postId})`);
   const results = new Set(winner.assets.map(assetIdentity));
@@ -624,25 +607,17 @@ function survivingGeneration(record: SavedPostRecord): { winner: SavedGeneration
       (name) => name.archiveFormatVersion === winner.archiveFormatVersion && !results.has(assetIdentity(name)),
     ),
   );
-  return { winner, carried: byRetainedNameKey([...names.values()]) };
-}
-
-/**
- * 保存実績の記録を、導いた保存実績を変えない最小の形に縮める。
- *
- * 各投稿の記録を残る世代 1 つと、その世代に `name-only` として加える名前だけにする。
- * `savedPostOf` の結果は縮める前と同じだが、その後に届く差分のマージは到着順に依存しうる
- * (捨てた世代の結果と、残る世代と違うバージョンの名前を失うため)。
- * 世代ごとの記録は最大で `MAX_SAVED_GENERATIONS` 倍の容量を使うので、1 つの creator の履歴だけで
- * 容量の予算を超えるときに、保存形式 1 と同程度の大きさへ戻すために使う (`history-store.ts`)。
- */
-export function compactSavedRecords(history: CreatorHistory): CreatorHistory {
+  const carried = [...names.values()].map(
+    ({ archiveFormatVersion: _version, ...name }): SavedAsset => ({ ...name, outcome: 'name-only' }),
+  );
   return {
-    ...history,
-    saved: history.saved.map((record) => {
-      const { winner, carried } = survivingGeneration(record);
-      return { postId: record.postId, generations: [winner], retainedNames: carried };
-    }),
+    postId: record.postId,
+    archiveDirectory: winner.archiveDirectory,
+    revision: winner.revision,
+    archiveFormatVersion: winner.archiveFormatVersion,
+    savedAt: winner.savedAt,
+    bodyWritten: winner.bodyWritten,
+    assets: byAssetIdentity([...winner.assets, ...carried]),
   };
 }
 
