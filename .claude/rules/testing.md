@@ -2,6 +2,7 @@
 paths:
   - 'e2e/**/*.ts'
   - 'test/**/*.ts'
+  - 'packages/**/*.test.ts'
   - 'scripts/build.ts'
   - 'src/content/test-hooks.ts'
   - 'src/service-worker/test-hooks.ts'

@@ -3,6 +3,8 @@ paths:
   - 'src/content/fanbox/api.ts'
   - 'src/service-worker/handlers.ts'
   - 'src/service-worker/backoff-store.ts'
+  - 'packages/download-helper/api-session.ts'
+  - 'packages/download-helper/api-session.test.ts'
 ---
 
 # API のレート制御 (ValerianDillon/fanbox-downloader#3)

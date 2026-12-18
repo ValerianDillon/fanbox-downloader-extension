@@ -91,7 +91,7 @@ bun run test:smoke  # 拡張の smoke test (Playwright, headless Chromium)
 - TypeScript / Bun 1.3
 - Chrome Manifest V3
 - Biome 2.0 (リンター/フォーマッター)
-- [download-helper](https://github.com/ValerianDillon/download-helper) (ZipWriter, HTML 生成)
+- `packages/download-helper` (FANBOX の収集ロジック、ZIP と HTML の生成)。[furubarug/download-helper](https://github.com/furubarug/download-helper) の fork である [ValerianDillon/download-helper](https://github.com/ValerianDillon/download-helper) から移したもので、ライセンスは `packages/download-helper/LICENSE` にある
 
 ## ライセンス
 
