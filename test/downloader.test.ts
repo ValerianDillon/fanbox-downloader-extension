@@ -72,12 +72,12 @@ function withManifest(obj: { id: string; posts: TestPost[]; [key: string]: unkno
   } as unknown as DownloadJsonObj;
 }
 
-// ZipWriter が書き込む先のモック。write() で渡る Uint8Array を蓄積する。
+// ZIP の書き込み先のモック。write() で渡る Uint8Array を蓄積する。
 class MockWritableStream {
   chunks: Uint8Array[] = [];
   closed = false;
   async write(data: Uint8Array) {
-    // ZipWriter がバッファを再利用する可能性に備えてコピーする
+    // zip.js がバッファを再利用する可能性に備えてコピーする
     this.chunks.push(new Uint8Array(data));
   }
   async close() {

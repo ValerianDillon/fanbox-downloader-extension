@@ -1,7 +1,7 @@
 /**
  * smoke test 専用の最小 ZIP パーサ。
  *
- * download-helper の ZipWriter (packages/download-helper/download-helper.ts) が書き出す
+ * download-helper の downloadZip が書き出す
  * stored (非圧縮) ZIP を読めれば十分なので、圧縮方式のデコードなどは実装しない。
  * 参考: test/downloader.test.ts の parseLocalEntries (Local File Header を走査する簡易パーサ)。
  * こちらは Central Directory / EOCD を読むため、e2e で「壊れていない ZIP か」の検証も兼ねる。
