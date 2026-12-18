@@ -3,6 +3,7 @@ paths:
   - 'src/content/archive-path.ts'
   - 'src/archive-name-rules.ts'
   - 'packages/download-helper/download-helper.ts'
+  - 'packages/download-helper/download-helper.test.ts'
 ---
 
 # archive path の採番 (Issue #56)

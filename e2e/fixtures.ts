@@ -2,7 +2,7 @@
  * smoke test 用の FANBOX API レスポンス fixture。
  *
  * 形状は packages/download-helper/fanbox-collector.ts の Plans / Tags / PaginatedPosts /
- * PostList / PostListItem / PostInfoResponse 型と src/content/fanbox/api.ts のアンラップ処理
+ * PostList / PostListItemCandidate / PostInfoResponse 型と src/content/fanbox/api.ts のアンラップ処理
  * (配列は `body` 直下ではなく `body.<キー>` に入る) に厳密に合わせている。
  *
  * 投稿構成 (どちらも一覧に本文が載らないため post.info への追加リクエストが走る):

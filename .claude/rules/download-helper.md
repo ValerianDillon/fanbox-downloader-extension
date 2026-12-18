@@ -3,6 +3,7 @@ paths:
   - 'packages/download-helper/download-helper.ts'
   - 'packages/download-helper/download-helper.test.ts'
   - 'packages/download-helper/fanbox-collector.ts'
+  - 'packages/download-helper/fanbox-collector.test.ts'
 ---
 
 # アセットの identity と archive path (ValerianDillon/download-helper#41)
@@ -36,7 +37,7 @@ finalize では衝突を検出しない。legacy 自身が作れる衝突を例�
 投稿本文は「投稿が選択済み AND `includeBody`」で、添付やカバーを選ばなくても本文だけを保存できる。
 `includeBody` を省略した既存の呼び出しは本文を含める。
 
-`DownloadObject.project(selection, options?)` が `DownloadJsonObj` を返す。入力は変更せず、同じ入力と `Selection` に対して決定的。
+`DownloadObject.project(selection, options?)` が `DownloadJsonObj` を返す。入力は変更せず、同じ入力と `Selection` に対して決定的 (`generatedAt` は `options.now` を渡したときだけ決まる)。
 
 - **選択で間引いても archive path を再採番しない。** 割り当ては選択前の全アセットから行い、`Selection` は出力に載せるかどうかだけに使う
 - **finalize の契約検査は選択の可否によらず全投稿に対して行う。** 選択された投稿でだけ検査すると、入力の正当性が選択内容に依存してしまう

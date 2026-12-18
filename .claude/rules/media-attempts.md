@@ -3,6 +3,7 @@ paths:
   - 'src/content/media-attempt-log.ts'
   - 'src/content/downloader.ts'
   - 'packages/download-helper/download-helper.ts'
+  - 'packages/download-helper/download-helper.test.ts'
 ---
 
 # ZIP フェーズのメディア取得 (Issue #51)

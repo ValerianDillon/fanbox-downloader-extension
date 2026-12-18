@@ -1847,7 +1847,7 @@ describe('isDownloadJsonObj', () => {
 });
 
 // ============================================================
-// 6. DownloadHelper.downloadZip tests (ValerianDillon/download-helper#14, 構造レベル)
+// 4. DownloadHelper.downloadZip tests (ValerianDillon/download-helper#14, 構造レベル)
 // ============================================================
 /** ZIP のヘッダに書かれる、その日の 0 時の DOS 形式の日時 (APPNOTE 4.4.6) */
 const dosMidnight = (year: number, month: number, day: number) => ({
@@ -2221,6 +2221,15 @@ describe('DownloadHelper.downloadZip', () => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = name;
       await expectInvalidName(obj);
+    });
+
+    // 取り除いた結果が名前として残るなら、展開先の外には出ないので拒否しない
+    test('末尾に空白やピリオドがあるだけの名前は通る', () => {
+      const obj = createValidObj();
+      obj.posts[0].encodedName = 'post1. ';
+      obj.posts[0].cover = { url: 'https://example.com/c.png', name: 'cover.' };
+      obj.posts[0].files[0].encodedName = 'a. ';
+      expect(() => helper.preflight(withManifest(obj))).not.toThrow();
     });
 
     test('id が "..." (ピリオドのみ。encodeFileName の trim は空白しか取り除かない) → 例外', async () => {
@@ -3205,6 +3214,12 @@ describe('DownloadHelper.downloadZip', () => {
     ])('%s な入力は preflight と downloadZip の両方が同じ理由で落ちる', async (_label, build, message) => {
       expect(() => helper.preflight(build())).toThrow(message);
       await expect(runDownloadZip(build())).rejects.toThrow(message);
+    });
+
+    test('最も長いエントリ名が UTF-8 でちょうど 65535 bytes なら通る', () => {
+      const base = createValidObj();
+      const id = 'a'.repeat(65535 - '/download-manifest.json'.length);
+      expect(() => helper.preflight({ ...base, id, manifest: { ...base.manifest, creatorId: id } })).not.toThrow();
     });
   });
 });
