@@ -2,14 +2,14 @@
 
 pixiv FANBOX 一括ダウンロード Chrome 拡張 (Manifest V3)。ブックマークレット版 fanbox-downloader を移行したもの。
 
-FANBOX 固有の収集ロジックと ZIP 生成は `download-helper` に集約されている。拡張が担うのは、service worker 経由の fetch 差し替えや `FileSystemFileHandle` 取得など拡張固有の処理だけ。
+FANBOX 固有の収集ロジックと ZIP 生成は、workspace の `packages/download-helper` (以下「共有層」) に集約されている。`src/` が担うのは、service worker 経由の fetch 差し替えや `FileSystemFileHandle` 取得など拡張固有の処理だけ。
 
 ## コマンド
 
 - `bun run build` — content script + service worker をバンドルし、静的ファイルを `dist/` にコピー
 - `bun run build:test` — テストビルド版 (`__FBDL_TEST__=true`) を `dist-test/` に出力
 - `bun run lint` / `bun run typecheck`
-- `bun run test` — `test/` 配下のユニットテスト。**素の `bun test` は使わない** (リポジトリ全体を探索して `e2e/*.spec.ts` も拾う)。単一ファイルやディレクトリだけ走らせたいときは `bun run test <path>`
+- `bun run test` — `test/` と `packages/` のユニットテスト。**素の `bun test` は使わない** (リポジトリ全体を探索して `e2e/*.spec.ts` も拾う)。単一ファイルやディレクトリだけ走らせたいときは `bun run test <path>`
 - `bun run test:smoke` — `dist-test/` をビルドし、Playwright で smoke test を実行
 
 ## プロセス構成
@@ -37,6 +37,8 @@ Codexはファイルを編集する前に、各ruleのYAML frontmatterにある 
 | `api-rate-limit.md` | API のレート制御 |
 | `media-attempts.md` | ZIP フェーズのメディア取得の観測記録 |
 | `fanbox-api.md` | FANBOX API の落とし穴と失敗の扱い |
+| `download-helper.md` | 共有層のアセットの identity と archive path、選択条件からの導出、picker より前の検証、ZIP のパス衝突 |
+| `fanbox-collector.md` | 共有層の `addByPostInfo` の検証境界 |
 | `testing.md` | テストの方針と WSL2 headless の癖 |
 
 実装の細部の根拠はコード内の JSDoc が SoT。ルールと重複させない。
@@ -51,6 +53,10 @@ Claude Code は `.claude/skills/extension-live-test/SKILL.md` の wrapper から
 
 Biome (recommended ルールセット) で強制。設定は `biome.json` が SoT。
 
+交差型の `}` と `& (` の間にコメントを置かない。
+Biome が実行のたびに行の順を並べ替え、`bun run lint` の結果が定まらなくなる。
+型の説明は宣言の上の JSDoc に書く。
+
 ## バージョンとリリース
 
 拡張の版番号は `package.json` の `version` を SoT とする。
@@ -59,6 +65,11 @@ Biome (recommended ルールセット) で強制。設定は `biome.json` が So
 利用者向け機能には SemVer を適用し、保存形式の互換性を壊す変更ではメジャーバージョンを上げる。
 
 リリースは版番号を更新する PR の CI 成功と squash merge の後、マージコミットへ同じ `vX.Y.Z` タグを付けて公開する。
+
+## 共有層の由来
+
+`packages/download-helper` は ValerianDillon/download-helper の `7924a2e` (v11.0.1) から移した。
+それより前の変更の履歴は、元のリポジトリにある。
 
 ## Git 運用
 

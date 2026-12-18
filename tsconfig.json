@@ -4,13 +4,13 @@
     "module": "preserve",
     "moduleResolution": "bundler",
     "noEmit": true,
-    "lib": ["dom", "es2021"],
+    "lib": ["dom", "es2022"],
     "types": ["chrome", "bun"],
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts", "src/**/*.d.ts", "test/**/*.ts", "e2e/**/*.ts", "scripts/**/*.ts"],
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "test/**/*.ts", "e2e/**/*.ts", "scripts/**/*.ts", "packages/**/*.ts"],
   "exclude": ["dist/**/*", "dist-test/**/*"]
 }

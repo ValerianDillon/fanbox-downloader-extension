@@ -1,0 +1,13 @@
+{
+  "name": "download-helper",
+  "private": true,
+  "license": "MIT",
+  "exports": {
+    "./download-helper": "./download-helper.ts",
+    "./fanbox-collector": "./fanbox-collector.ts",
+    "./api-session": "./api-session.ts"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.9.0"
+  }
+}

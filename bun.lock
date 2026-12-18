@@ -5,7 +5,7 @@
     "": {
       "name": "fanbox-downloader-extension",
       "dependencies": {
-        "download-helper": "github:ValerianDillon/download-helper#v11.0.0",
+        "download-helper": "workspace:*",
       },
       "devDependencies": {
         "@biomejs/biome": "^2.0.0",
@@ -15,6 +15,12 @@
         "@zip.js/zip.js": "2.9.0",
         "fast-check": "^4.11.0",
         "typescript": "^7.0.2",
+      },
+    },
+    "packages/download-helper": {
+      "name": "download-helper",
+      "dependencies": {
+        "@zip.js/zip.js": "2.9.0",
       },
     },
   },
@@ -95,7 +101,7 @@
 
     "bun-types": ["bun-types@1.3.14", "https://npm.flatt.tech/bun-types/-/bun-types-1.3.14.tgz", { "dependencies": { "@types/node": "*" } }, "sha512-4N0ig0fEomHt5R0KCFWjovxow98rIoRwKolrYdCcknNwMekCXRnWEUvgu5soYV8QXtVsrUD8B95MBOZGPvr6KQ=="],
 
-    "download-helper": ["download-helper@github:ValerianDillon/download-helper#60900cc", { "dependencies": { "@zip.js/zip.js": "^2.9.0" } }, "ValerianDillon-download-helper-60900cc", "sha512-JlTUNk5gznmpsJQGAeF9EKdbgoAKcc4WiNC9k/72Vx4MsIibUB0bABwthYX+Zp0KfP/06nPzP/2F8yzWg8Q8Ug=="],
+    "download-helper": ["download-helper@workspace:packages/download-helper"],
 
     "fast-check": ["fast-check@4.11.0", "", { "dependencies": { "pure-rand": "^8.0.0" } }, "sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA=="],
 
