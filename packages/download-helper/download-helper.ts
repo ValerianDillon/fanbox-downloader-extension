@@ -70,8 +70,6 @@ export type DownloadObjectSnapshot = {
  */
 export type BodyAssetKind = 'image' | 'file';
 
-/** アセットの種別。カバー画像は投稿に高々 1 つで、本文中のアセットとは別枠になる */
-
 /**
  * 投稿内でアセットを一意に指す鍵
  *
@@ -1848,20 +1846,11 @@ function zipDateOptions(
 }
 
 /**
- * ZIP の上限のうち、入力の構造と archive 名から超過が確定するものを検出する。
+ * 完成形のエントリ名が ZIP の上限 (UTF-8 で 65,535 bytes) を超えるものを検出する。
  *
  * 書き込みを始めてから失敗すると、そのときには既に picker が対象ファイルを空にしている。
- * 入力から超過が確定するぶんだけを先に弾く。
- *
- * 数えるのは**中断せずに完走した場合に必ず書かれるエントリ**である。ルートの 3 件
- * (ディレクトリ / `index.html` / `download-manifest.json`) と、投稿ごとの 3 件
- * (ディレクトリ / `post.json` / 本文選択時の `index.html`)。カバーと添付は取得に失敗すれば書かれないので
- * 数えない。上限側で数えて弾くと、一部の取得が失敗すれば収まるダウンロードまで拒否することになる。
- *
- * offset と size は**名前と固定ヘッダだけで積んだ下限**で見る。extra field と本体のバイト数は
- * 加算方向にしか効かないので、それらを 0 として積んだ値が上限を超えるなら実際の書き込みでも必ず超える。
- * 逆に下限が収まっていても実際には超えうる。固定で書かれる本文と日時 extra は入力から確定するが、
- * 積まない (理由は `preflight` の JSDoc 参照)。
+ * エントリ名の長さは ZIP64 でも拡張されず、archive 名だけで確定するので、先に弾く。
+ * エントリ数、offset、central directory の大きさは ZIP64 で表現できるので見ない。
  * @param plan preflight が組み立てた書き込み計画
  * @internal
  */
@@ -1882,22 +1871,23 @@ function assertZipLimitsFromInput(plan: PreflightResult): void {
     }
   };
 
-  const account = (nameBytes: number, describe: () => string) => {
-    assertNameLength(nameBytes, describe);
-  };
-
-  account(idBytes + separator, () => `${plan.encodedId}/`);
-  account(idBytes + separator + byteLength('index.html'), () => `${plan.encodedId}/index.html`);
-  account(idBytes + separator + byteLength('download-manifest.json'), () => `${plan.encodedId}/download-manifest.json`);
+  assertNameLength(idBytes + separator, () => `${plan.encodedId}/`);
+  assertNameLength(idBytes + separator + byteLength('index.html'), () => `${plan.encodedId}/index.html`);
+  assertNameLength(
+    idBytes + separator + byteLength('download-manifest.json'),
+    () => `${plan.encodedId}/download-manifest.json`,
+  );
   for (const post of plan.posts) {
     const dirBytes = idBytes + separator + byteLength(post.directory);
     const dir = () => `${plan.encodedId}/${post.directory}`;
-    account(dirBytes + separator, () => `${dir()}/`);
-    account(dirBytes + separator + byteLength(post.metadataFileName), () => `${dir()}/${post.metadataFileName}`);
+    assertNameLength(dirBytes + separator, () => `${dir()}/`);
+    assertNameLength(
+      dirBytes + separator + byteLength(post.metadataFileName),
+      () => `${dir()}/${post.metadataFileName}`,
+    );
     if (post.bodyIncluded) {
-      account(dirBytes + separator + byteLength('index.html'), () => `${dir()}/index.html`);
+      assertNameLength(dirBytes + separator + byteLength('index.html'), () => `${dir()}/index.html`);
     }
-    // カバーと添付は取得に失敗すれば書かれないので件数とバイト数には積まない。長さだけ検査する
     if (post.coverName !== undefined) {
       const coverName = post.coverName;
       assertNameLength(dirBytes + separator + byteLength(coverName), () => `${dir()}/${coverName}`);
@@ -2583,8 +2573,7 @@ export class DownloadHelper {
 
     // createWritable() 以降の ZIP 生成処理全体を try/catch で囲む。fetchFile / log / progress / remainTime は
     // 呼び出し側が渡すコールバックであり、これらが例外を投げても writable が未 close のまま残らないようにする
-    // (toUint8Array 内の Blob.arrayBuffer も同様に投げうる)。zip.addFile 等が投げた場合は Zip64StreamWriter が内部で
-    // 既に abort 済み (terminal) のため、ここでの zip.abort は no-op になる。
+    // (toUint8Array 内の Blob.arrayBuffer や zip.addFile も同様に投げうる)。
     try {
       const { fetchFile } = options;
 
@@ -2755,11 +2744,7 @@ export class DownloadHelper {
    * "Set entry's binary data to an empty byte sequence")。保存先を確保してから入力の不備で
    * 落ちると、書くものが無いまま利用者のファイルだけが空になる。
    *
-   * 見るのは、型・パスセグメント・予約名・衝突・エントリ名のバイト長・固定で書かれるエントリ数、
-   * および名前と固定ヘッダだけを積んだ central directory の offset / size の下限である。
-   * **生成物の本文サイズと日時 extra field は積まない** ので、名前は収まるのに本文の大きさで
-   * ZIP32 の上限に達する入力は通ってしまう。積まないのは、本文まで見積もり始めると生成物を丸ごと
-   * 保持する形 (ValerianDillon/download-helper#53 の snapshot 化) へ踏み込むことになり、この API の役割を超えるためである。
+   * 見るのは、型・パスセグメント・予約名・衝突・エントリ名のバイト長である。
    *
    * `downloadZip` は自分で picker を開く場合にそれより前でこれを実行するが、`options.handle` を
    * 渡す利用側は自分で picker を呼ぶので、その前に自分でこれを呼ぶ必要がある。

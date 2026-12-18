@@ -2057,7 +2057,7 @@ describe('DownloadHelper.downloadZip', () => {
      * options.handle を渡さずに実行し、例外が投げられ、
      * showSaveFilePicker / createWritable のどちらも呼ばれていないことを検証する
      */
-    async function expectValidationError(downloadObj: unknown): Promise<void> {
+    async function expectValidationError(downloadObj: unknown, reason: string): Promise<void> {
       await expect(
         helper.downloadZip(
           downloadObj,
@@ -2066,115 +2066,122 @@ describe('DownloadHelper.downloadZip', () => {
           () => {},
           { fetchFile: async () => null },
         ),
-      ).rejects.toThrow();
+      ).rejects.toThrow(reason);
       expect(pickerCalled).toBe(false);
       expect(createWritableCalled).toBe(false);
     }
 
+    /**
+     * 名前だけを書き換えた入力が、名前の検査で落ちることを検証する。
+     * manifest は名前と 1 対 1 で突き合わされるので、作り直さないとその食い違いで先に落ち、名前の検査まで届かない
+     */
+    const expectInvalidName = (obj: DownloadJsonObj, reason = '不正な値です') =>
+      expectValidationError({ ...obj, manifest: { ...testManifest(obj.posts), creatorId: obj.id } }, reason);
+
     test('id が空文字列 → 例外', async () => {
-      await expectValidationError(createValidObj({ id: '' }));
+      await expectInvalidName(createValidObj({ id: '' }));
     });
 
     test('id が空白のみ (encode 後に空になる) → 例外', async () => {
-      await expectValidationError(createValidObj({ id: '   ' }));
+      await expectInvalidName(createValidObj({ id: '   ' }));
     });
 
     test('id が "." → 例外', async () => {
-      await expectValidationError(createValidObj({ id: '.' }));
+      await expectInvalidName(createValidObj({ id: '.' }));
     });
 
     test('id が ".." → 例外', async () => {
-      await expectValidationError(createValidObj({ id: '..' }));
+      await expectInvalidName(createValidObj({ id: '..' }));
     });
 
     test('post.encodedName が未定義 → 例外', async () => {
       const obj = createValidObj();
       (obj.posts[0] as Record<string, unknown>).encodedName = undefined;
-      await expectValidationError(obj);
+      await expectValidationError(obj, '型が不正');
     });
 
     test('post.encodedName が非文字列 → 例外', async () => {
       const obj = createValidObj();
       (obj.posts[0] as Record<string, unknown>).encodedName = 123;
-      await expectValidationError(obj);
+      await expectValidationError(obj, '型が不正');
     });
 
     test('post.encodedName が空文字列 → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = '';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が "/" を含む → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = 'a/b';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が "\\" を含む → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = 'a\\b';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が ":" を含む → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = 'a:b';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が "." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = '.';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が ".." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = '..';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.encodedName が重複 → 例外', async () => {
       const obj = createValidObj();
       obj.posts[1].encodedName = obj.posts[0].encodedName;
-      await expectValidationError(obj);
+      await expectInvalidName(obj, '重複しています');
     });
 
     test('post.cover.name が空文字列 → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].cover = { url: 'https://example.com/c.png', name: '' };
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.cover.name が "." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].cover = { url: 'https://example.com/c.png', name: '.' };
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('post.cover.name が ".." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].cover = { url: 'https://example.com/c.png', name: '..' };
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('file.encodedName が空文字列 → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = '';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('file.encodedName が "." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = '.';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('file.encodedName が ".." → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = '..';
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     // cover.name / file.encodedName にも encodedId / post.encodedName と同じセグメント検証を適用する (ValerianDillon/download-helper#17)。
@@ -2184,13 +2191,13 @@ describe('DownloadHelper.downloadZip', () => {
     test.each(traversalNames)('post.cover.name が %s → 例外', async (name) => {
       const obj = createValidObj();
       obj.posts[0].cover = { url: 'https://example.com/c.png', name };
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test.each(traversalNames)('file.encodedName が %s → 例外', async (name) => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = name;
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     // Windows 互換の末尾空白・ピリオド正規化 (ValerianDillon/download-helper#17 フォローアップ)。Win32 系の展開実装は末尾の空白・
@@ -2201,35 +2208,41 @@ describe('DownloadHelper.downloadZip', () => {
     test.each(winNormalizedNames)('post.encodedName が %s (Win32 正規化で "." "..") → 例外', async (name) => {
       const obj = createValidObj();
       obj.posts[0].encodedName = name;
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test.each(winNormalizedNames)('post.cover.name が %s (Win32 正規化で "." "..") → 例外', async (name) => {
       const obj = createValidObj();
       obj.posts[0].cover = { url: 'https://example.com/c.png', name };
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test.each(winNormalizedNames)('file.encodedName が %s (Win32 正規化で "." "..") → 例外', async (name) => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = name;
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('id が "..." (ピリオドのみ。encodeFileName の trim は空白しか取り除かない) → 例外', async () => {
-      await expectValidationError(createValidObj({ id: '...' }));
+      await expectInvalidName(createValidObj({ id: '...' }));
     });
 
     test('post.encodedName に制御文字 (タブ) を含む → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].encodedName = `post${String.fromCharCode(9)}1`;
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
     });
 
     test('file.encodedName に制御文字 (NUL) を含む → 例外', async () => {
       const obj = createValidObj();
       obj.posts[0].files[0].encodedName = `a${String.fromCharCode(0)}b.png`;
-      await expectValidationError(obj);
+      await expectInvalidName(obj);
+    });
+
+    test('file.encodedName に制御文字 (DEL) を含む → 例外', async () => {
+      const obj = createValidObj();
+      obj.posts[0].files[0].encodedName = `a${String.fromCharCode(0x7f)}b.png`;
+      await expectInvalidName(obj);
     });
   });
 
@@ -2837,9 +2850,8 @@ describe('DownloadHelper.downloadZip', () => {
 
   // ----------------------------------------------------------
   // createWritable() 後のコールバック例外に対する cleanup (ValerianDillon/download-helper#17 フォローアップ)
-  // fetchFile / log / progress / remainTime は呼び出し側が渡すコールバックであり、ZIP writer の外側で
-  // 例外を投げうる。ZIP writer 自身の内部 cleanup (addFile/addDirectory/close の catch) だけではこの経路を
-  // カバーできないため、downloadZip 自身が createWritable() 以降を try/catch し、catch で zip.abort() を
+  // fetchFile / log / progress / remainTime は呼び出し側が渡すコールバックであり、例外を投げうる。
+  // ZIP writer は自分では writable を破棄しないため、downloadZip が createWritable() 以降を try/catch し、catch で zip.abort() を
   // 呼んで writable を破棄することを確認する。
   // ----------------------------------------------------------
   describe('createWritable() 後のコールバック例外に対する cleanup (ValerianDillon/download-helper#17 フォローアップ)', () => {
