@@ -2,6 +2,7 @@
 paths:
   - 'packages/download-helper/download-helper.ts'
   - 'packages/download-helper/download-helper.test.ts'
+  - 'packages/download-helper/fanbox-collector.ts'
 ---
 
 # アセットの identity と archive path (ValerianDillon/download-helper#41)
