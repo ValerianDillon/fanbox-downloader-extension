@@ -70,9 +70,6 @@ export type DownloadObjectSnapshot = {
  */
 export type BodyAssetKind = 'image' | 'file';
 
-/** アセットの種別。カバー画像は投稿に高々 1 つで、本文中のアセットとは別枠になる */
-export type AssetKind = 'cover' | BodyAssetKind;
-
 /**
  * 投稿内でアセットを一意に指す鍵
  *
@@ -459,25 +456,6 @@ export class DownloadUtils {
   }
 
   /**
-   * HTTP GET
-   * @param url
-   */
-  httpGetAs<T = unknown>(url: string): T {
-    const request = new XMLHttpRequest();
-    request.open('GET', url, false);
-    request.withCredentials = true;
-    request.send(null);
-    if (request.status < 200 || request.status >= 300) {
-      throw new Error(`HTTP ${request.status}: ${url}`);
-    }
-    try {
-      return JSON.parse(request.responseText) as T;
-    } catch {
-      throw new Error(`JSON parse error: ${url}`);
-    }
-  }
-
-  /**
    * 保存するファイル名のエンコード
    * 主にwindowsで使えないファイル名のエスケープ処理をする
    * @param name ファイル名
@@ -505,14 +483,6 @@ export class DownloadUtils {
   }
 
   /**
-   * 拡張子の分割
-   * @param name ファイル名
-   */
-  splitExt(name: string): string[] {
-    return name.split(/(?=\.[^.]+$)/);
-  }
-
-  /**
    * 同一名の設定
    * @param name 名
    * @param extension 拡張子(.を含む)
@@ -523,14 +493,6 @@ export class DownloadUtils {
   getFileName(name: string, extension: string, length: number, index: number, isAsc: boolean): string {
     if (length <= 1) return `${name}${extension}`;
     return isAsc ? `${name}_${index + 1}${extension}` : `${name}_${length - index}${extension}`;
-  }
-
-  /**
-   * quote
-   * @param value quote対象
-   */
-  toQuoted(value: string): string {
-    return `'${value.replaceAll("'", "\\'")}'`;
   }
 
   /**
@@ -547,69 +509,11 @@ export class DownloadUtils {
   }
 
   /**
-   * テキストから投稿情報ファイルを作成する
-   * @param informationText 元となるテキスト
-   * @return name ファイル名, content ファイル内容
-   */
-  createInformationFile(informationText: string): { name: string; content: BlobPart[] } {
-    try {
-      const json = JSON.stringify(JSON.parse(informationText), null, '\t');
-      return { name: 'info.json', content: [json] };
-    } catch {
-      return { name: 'info.txt', content: [informationText] };
-    }
-  }
-
-  /**
    * timeoutによる疑似スリーブ
    * @param ms ミリ秒
    */
   async sleep(ms: number) {
     return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  /**
-   * リトライ回数付きfetch
-   * @param url
-   * @param filename
-   * @param limit 失敗時のリトライ回数
-   */
-  async fetchWithLimit({ url, name }: { url: string; name: string }, limit: number): Promise<Blob | null> {
-    if (limit < 0) return null;
-    try {
-      const blob = await fetch(url)
-        .catch((e) => {
-          throw new Error(e);
-        })
-        .then((r) => (r.ok ? r.blob() : null));
-      return blob ? blob : await this.fetchWithLimit({ url, name }, limit - 1);
-    } catch (_) {
-      console.error(`通信エラー: ${name}, ${url}`);
-      await this.sleep(1000);
-      return await this.fetchWithLimit({ url, name }, limit - 1);
-    }
-  }
-
-  /**
-   * DOMによる外部スクリプト読み込み (importじゃだめなとき用)
-   * @param url
-   */
-  async embedScript(url: string, integrity?: string) {
-    const scriptPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = url;
-      if (integrity) {
-        script.integrity = integrity;
-        script.crossOrigin = 'anonymous';
-      }
-      script.onload = () => resolve(script);
-      script.onerror = (e) => reject(e);
-      document.head.appendChild(script);
-    });
-    const timeout = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Script load timeout: ${url}`)), 30000),
-    );
-    return Promise.race([scriptPromise, timeout]);
   }
 }
 
@@ -1852,10 +1756,6 @@ export class FileObject {
     return this.fileObj.key;
   }
 
-  getMetadata(): AssetMetadata {
-    return this.fileObj.metadata;
-  }
-
   getEncodedName(): string {
     return this.utils.encodeFileName(this.fileObj.name);
   }
@@ -1871,39 +1771,6 @@ export class FileObject {
   getOriginalExtension(): string {
     return this.fileObj.extension;
   }
-
-  getUrl(): string {
-    return this.fileObj.url;
-  }
-}
-
-/**
- * CRC-32 ルックアップテーブル (IEEE 802.3 polynomial)
- * @internal
- */
-export const crc32Table: Uint32Array = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let j = 0; j < 8; j++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c;
-  }
-  return table;
-})();
-
-/**
- * CRC-32 を計算する
- * @param data 対象データ
- * @internal
- */
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.length; i++) {
-    crc = crc32Table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 /**
@@ -1915,679 +1782,9 @@ async function toUint8Array(parts: BlobPart[]): Promise<Uint8Array<ArrayBuffer>>
 }
 
 /**
- * Date を ZIP の DOS time/date 表現可能範囲 (1980-01-01 00:00:00 〜 2107-12-31 23:59:58) にクランプする
- * - DOS time/date はローカル時刻で計算される慣例なので min/max もローカル時刻で構築する
- * - ValerianDillon/download-helper#7 の Acceptance Criteria に従い、NTFS / Extended Timestamp にも clamp 後の同一 Date を使う
- *   (NTFS は 1601-9999、UT は 1901-2038 を扱えるが、3 種で値を整合させるため意図的に DOS 範囲で揃える)
- * @internal
- */
-export function clampToZipRange(date: Date): Date {
-  const min = new Date(1980, 0, 1, 0, 0, 0, 0);
-  const max = new Date(2107, 11, 31, 23, 59, 58, 0);
-  if (date.getTime() < min.getTime()) return min;
-  if (date.getTime() > max.getTime()) return max;
-  return date;
-}
-
-/**
- * Date を DOS time / DOS date (各 16 bit) に変換する
- * - DOS time: (h << 11) | (m << 5) | (s >> 1)
- * - DOS date: ((y - 1980) << 9) | ((mo + 1) << 5) | d
- * 入力はクランプ済みであることを前提とする
- * @internal
- */
-export function toDosTimeDate(date: Date): { time: number; dosDate: number } {
-  const h = date.getHours();
-  const m = date.getMinutes();
-  const s = date.getSeconds();
-  const y = date.getFullYear();
-  const mo = date.getMonth();
-  const d = date.getDate();
-  const time = (h << 11) | (m << 5) | (s >> 1);
-  const dosDate = ((y - 1980) << 9) | ((mo + 1) << 5) | d;
-  return { time, dosDate };
-}
-
-/**
- * NTFS Extra Field (0x000A) を構築する (36 バイト固定)
- * mtime / atime / ctime はすべて同一の date を FILETIME として書き込む
- * @internal
- */
-export function buildNtfsExtra(date: Date): Uint8Array<ArrayBuffer> {
-  const buf = new ArrayBuffer(36);
-  const view = new DataView(buf);
-  view.setUint16(0, 0x000a, true); // Header ID: NTFS
-  view.setUint16(2, 32, true); // Data Size
-  view.setUint32(4, 0, true); // Reserved
-  view.setUint16(8, 0x0001, true); // Attr Tag (Tag1)
-  view.setUint16(10, 24, true); // Attr Size (Size1)
-  // FILETIME = (unix_ms + epoch_diff_ms) * 10000 (100ns 単位、1601-01-01 起点 UTC)
-  // 11644473600000 = (1970-01-01 - 1601-01-01) のミリ秒
-  const filetime = (BigInt(date.getTime()) + 11644473600000n) * 10000n;
-  view.setBigUint64(12, filetime, true); // Mtime
-  view.setBigUint64(20, filetime, true); // Atime
-  view.setBigUint64(28, filetime, true); // Ctime
-  return new Uint8Array(buf);
-}
-
-/**
- * Extended Timestamp Extra Field (0x5455) を LFH 用に構築する (17 バイト)
- * Flags = 0x07 (mtime + atime + ctime)
- * 入力 unix time が signed int32 範囲に収まることを呼び出し側が保証する
- * @internal
- */
-export function buildExtTimestampLfh(date: Date): Uint8Array<ArrayBuffer> {
-  const buf = new ArrayBuffer(17);
-  const view = new DataView(buf);
-  view.setUint16(0, 0x5455, true); // Header ID: extended timestamp
-  view.setUint16(2, 13, true); // Data Size
-  view.setUint8(4, 0x07); // Flags: mtime + atime + ctime
-  const unix = Math.floor(date.getTime() / 1000);
-  view.setInt32(5, unix, true); // Mtime
-  view.setInt32(9, unix, true); // Atime
-  view.setInt32(13, unix, true); // Ctime
-  return new Uint8Array(buf);
-}
-
-/**
- * Extended Timestamp Extra Field (0x5455) を CD 用に構築する (9 バイト, mtime のみ)
- * - CD では mtime のみ格納するが、Flags は LFH と同一の 0x07 にする Info-ZIP 慣例
- *   (proginfo/extrafld.txt: "This bitmap is the same as that in the local-header field.")
- * - Flags は「LFH 側にどの timestamp が存在するか」を示すビットマップであり、CD payload の構成を表すものではない
- * @internal
- */
-export function buildExtTimestampCd(date: Date): Uint8Array<ArrayBuffer> {
-  const buf = new ArrayBuffer(9);
-  const view = new DataView(buf);
-  view.setUint16(0, 0x5455, true); // Header ID: extended timestamp
-  view.setUint16(2, 5, true); // Data Size (Flags 1 + Mtime 4)
-  view.setUint8(4, 0x07); // Flags (LFH と同一値、Info-ZIP 慣例)
-  const unix = Math.floor(date.getTime() / 1000);
-  view.setInt32(5, unix, true); // Mtime
-  return new Uint8Array(buf);
-}
-
-/**
- * 値が signed int32 範囲に収まるか
- * @internal
- */
-function isInt32(n: number): boolean {
-  return n >= -2147483648 && n <= 2147483647;
-}
-
-/**
- * addFile / addDirectory 共通の日時フィールド構築
- * date が未指定または Invalid Date の場合は DOS time/date = 0、extra field なし (従来挙動)
- * それ以外は clampToZipRange 後の Date から DOS time/date + NTFS Extra を組み立て、
- * clamp 後の Unix time が signed int32 範囲に収まる場合のみ Extended Timestamp も足す
- * @internal
- */
-function buildDateFields(date?: Date): {
-  dosTime: number;
-  dosDate: number;
-  extraLfh: Uint8Array<ArrayBuffer>;
-  extraCd: Uint8Array<ArrayBuffer>;
-} {
-  let dosTime = 0;
-  let dosDate = 0;
-  let extraLfh = new Uint8Array(0);
-  let extraCd = new Uint8Array(0);
-
-  if (date !== undefined && Number.isFinite(date.getTime())) {
-    const d = clampToZipRange(date);
-    const dos = toDosTimeDate(d);
-    dosTime = dos.time;
-    dosDate = dos.dosDate;
-    const ntfs = buildNtfsExtra(d);
-    const unix = Math.floor(d.getTime() / 1000);
-    if (isInt32(unix)) {
-      extraLfh = concatBytes([ntfs, buildExtTimestampLfh(d)]);
-      extraCd = concatBytes([ntfs, buildExtTimestampCd(d)]);
-    } else {
-      extraLfh = ntfs;
-      extraCd = ntfs;
-    }
-  }
-
-  return { dosTime, dosDate, extraLfh, extraCd };
-}
-
-/**
- * 複数の Uint8Array を連結する
- * @internal
- */
-function concatBytes(parts: Uint8Array<ArrayBuffer>[]): Uint8Array<ArrayBuffer> {
-  const total = parts.reduce((s, p) => s + p.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
-}
-
-/**
- * ZIP エントリ数の上限 (ValerianDillon/download-helper#15)。
- * `0xFFFF` (65535) は ZIP64 の central directory エントリ数の sentinel 値 (APPNOTE 4.4.1.4) であり、
- * 「真の値は ZIP64 EOCD レコードにある」ことを示す。ZipWriter は ZIP64 record を書かないため、
- * エントリ数がちょうど 65535 件になると、sentinel を厳密に扱うリーダー (例: Perl Archive::Zip) が
- * ZIP 全体を開けなくなる。65536 件以上では EOCD の uint16 フィールドが折り返り (65536 → 0)、
- * 件数でループするリーダーが central directory の途中で不整合を起こす。
- * どちらの壊れ方も避けるため、エントリ数は 65534 件までに制限する。
- * @internal
- */
-export const MAX_ZIP_ENTRY_COUNT = 0xfffe;
-
-/**
- * local file header の固定部のバイト数。
- * 1 エントリが占めるバイト数は これ + 名前長 + extra field 長 + 本体長 になる
- */
-export const ZIP_LOCAL_HEADER_FIXED_BYTES = 30;
-
-/**
- * central directory の 1 エントリの固定部のバイト数。
- * 1 エントリが占めるバイト数は これ + 名前長 + extra field 長 になる
- */
-export const ZIP_CENTRAL_HEADER_FIXED_BYTES = 46;
-
-/**
- * LFH / CD の size フィールドと CD / EOCD の offset フィールド (いずれも uint32) が
- * 取り得る値の上限 (ValerianDillon/download-helper#15)。`0xFFFFFFFF` は APPNOTE 4.4.1.4 が定める ZIP64 の sentinel 値であり、
- * ZipWriter は ZIP64 Extended Information Extra Field を書かないため、この値以上になると
- * sentinel と誤認されるか、uint32 の折り返しでフィールドの値そのものが壊れる。
- * @internal
- */
-export const MAX_ZIP_UINT32_FIELD_VALUE = 0xffffffff;
-
-/**
- * ZIP エントリ数が上限に達していないか検証する。addFile / addDirectory の書き込み開始前
- * (ヘッダを書く前) に呼ぶことで、65535 件目 (sentinel 値) 以降のエントリを書き込む前に拒否する
- * (ValerianDillon/download-helper#15)。65534 回 addFile を呼ぶ実行時間のテストを避けるため、カウント検査ロジックを
- * ZipWriter から独立させて直接ユニットテストできるようにしている。
- * @param currentEntryCount 追加しようとしている時点での既存エントリ数 (呼び出し側の entries.length)
- * @throws {Error} currentEntryCount が上限 (MAX_ZIP_ENTRY_COUNT) 以上の場合
- * @internal
- */
-export function assertZipEntryCountWithinLimit(currentEntryCount: number, method: 'addFile' | 'addDirectory'): void {
-  if (currentEntryCount >= MAX_ZIP_ENTRY_COUNT) {
-    throw new Error(
-      `ZipWriter.${method}: ZIP エントリ数が上限 (${MAX_ZIP_ENTRY_COUNT} 件) に達しています ` +
-        '(ZIP64 非対応のため、これ以上追加すると EOCD のエントリ数フィールドが ZIP64 の sentinel 値と衝突するか uint16 で折り返します)',
-    );
-  }
-}
-
-/**
- * 単一エントリのデータサイズが上限を超えないか検証する。LFH / CD の compressed / uncompressed size は
- * uint32 で、かつ ZipWriter は圧縮を行わない (常に stored, ValerianDillon/download-helper#15) ため、データの生バイト数が
- * そのままこのフィールドに書かれる。0xFFFFFFFF bytes のバッファ確保は現実的でないため、
- * サイズ比較のロジックのみを独立させて境界値を直接ユニットテストできるようにしている。
- * @param size エントリのデータバイト数
- * @throws {Error} size が上限 (MAX_ZIP_UINT32_FIELD_VALUE) 以上の場合
- * @internal
- */
-export function assertZipEntrySizeWithinLimit(size: number, name: string, method: 'addFile'): void {
-  if (size >= MAX_ZIP_UINT32_FIELD_VALUE) {
-    throw new Error(
-      `ZipWriter.${method}: エントリサイズが上限 (${MAX_ZIP_UINT32_FIELD_VALUE} bytes) 以上です (ZIP64 非対応): ` +
-        `${JSON.stringify(name)} (${size} bytes)`,
-    );
-  }
-}
-
-/**
- * CD の local header offset、EOCD の cdOffset / cdSize など、uint32 フィールドに書き込む値が
- * 上限を超えないか検証する (ValerianDillon/download-helper#15)。addFile / addDirectory では書き込み開始前の this.offset
- * (この後 CD に書く local header offset になる値) を、close() では cdOffset と central directory
- * 全体のサイズをそれぞれ書き込み前に検証する。呼び出しごとに書き込みの手前で呼ぶことで、
- * 上限超過を「壊れたバイト列を書いてから気付く」のではなく「書く前に検知する」設計にしている。
- * @param value 検証対象の値 (offset または size)
- * @param context エラーメッセージに含める説明 (どのフィールドの検証かを示す)
- * @throws {Error} value が上限 (MAX_ZIP_UINT32_FIELD_VALUE) 以上の場合
- * @internal
- */
-export function assertZipUint32FieldWithinLimit(value: number, context: string): void {
-  if (value >= MAX_ZIP_UINT32_FIELD_VALUE) {
-    throw new Error(`ZipWriter: ${context} が上限 (${MAX_ZIP_UINT32_FIELD_VALUE} bytes) 以上になります (ZIP64 非対応)`);
-  }
-}
-
-/**
- * ZIP ファイル書き込みクラス (stored / 非圧縮)
- * File System Access API の FileSystemWritableFileStream に直接書き込む
- *
- * 利用契約:
- * - **直列に await して使うこと。** addFile / addDirectory / close は呼び出しごとに await してから次を
- *   呼ぶ前提で、内部状態 (書き込みオフセットやエントリ一覧) を単一の呼び出し系列でのみ更新する。
- *   前の呼び出しを await せずに次を呼ぶ (並行呼び出し) は誤用であり、直列化して待たせるのではなく
- *   即座に例外にする (呼び出し順序の保証という新しい契約を暗黙に増やさないため)。
- * - **close() 成功後、または addFile / addDirectory / close のいずれかが失敗した後は再利用できない。**
- *   前者は File System Access API 上ストリームが既に確定しているため、後者は書き込み先ストリームを
- *   既に abort 済みのため。どちらも以後の呼び出しは冒頭で例外を投げる (terminal 状態)。
- * - **close() の実行中は公開 abort() で中断できない。** Streams 仕様上、in-flight の close は abort で
- *   中断されず close の完了が優先されるため、close 実行中に abort() が成功したように見えても実際には
- *   ファイルがコミットされてしまいうる (「破棄したはずが実はコミットされていた」という嘘になる)。
- *   そのため close 実行中の abort() は例外を投げて拒否し、呼び出し側に close 自身の結果 (成功/失敗) を
- *   await させる。
- * @internal
- */
-export class ZipWriter {
-  private writable: FileSystemWritableFileStream;
-  private offset = 0;
-  private entries: {
-    name: Uint8Array<ArrayBuffer>;
-    crc: number;
-    size: number;
-    offset: number;
-    dosTime: number;
-    dosDate: number;
-    extraCd: Uint8Array<ArrayBuffer>;
-    /** central directory の external file attributes。addFile は 0、addDirectory は 0x10 (FILE_ATTRIBUTE_DIRECTORY) */
-    externalAttr: number;
-  }[] = [];
-  private encoder = new TextEncoder();
-  /**
-   * インスタンスの状態 (ValerianDillon/download-helper#17 フォローアップ)。
-   * - 'open': 通常状態。addFile / addDirectory / close を呼べる
-   * - 'closed': close() が成功した後。File System Access API 上ストリームは既に確定しており、
-   *   以後の書き込みはできない
-   * - 'failed': addFile / addDirectory / close のいずれかで例外が発生し abort 済み (terminal)。
-   *   abort() 自体が失敗した場合もこの状態のまま残るため、二重 abort の防止も兼ねる
-   */
-  private state: 'open' | 'closed' | 'failed' = 'open';
-  /**
-   * 現在実行中の操作。実行中でなければ false、実行中ならどのメソッドが実行中かを保持する。
-   * このクラスは直列利用を契約とするため (クラス doc 参照)、実行中に別の呼び出しが来たら
-   * プログラミングエラーとして即座に例外にする。async 関数本体は最初の await まで同期的に走るため、
-   * beginOperation をメソッド先頭で呼べば、呼び出し元が返り値を await していなくても検出できる。
-   * 操作種別を持たせているのは、公開 abort() が 'close' 実行中かどうかを区別する必要があるため
-   * (close は abort で中断できない。クラス doc 参照)。
-   */
-  private inFlight: false | 'addFile' | 'addDirectory' | 'close' = false;
-
-  constructor(writable: FileSystemWritableFileStream) {
-    this.writable = writable;
-  }
-
-  /**
-   * ファイルを ZIP に追加する
-   * @param name ZIP 内のファイルパス (UTF-8)。末尾が `/` の名前は拒否する (ディレクトリと紛らわしいため。
-   *   ディレクトリを追加したい場合は addDirectory を使う)
-   * @param data ファイルデータ
-   * @param date 任意。指定時は DOS time/date に加え NTFS / Extended Timestamp Extra Field を書き込む。
-   *   省略または Invalid Date の場合は従来挙動 (DOS 0、extra field なし) でバイト列を維持する。
-   *   1980-01-01 〜 2107-12-31 23:59:58 にクランプ。Extended Timestamp は clamp 後の Unix time が
-   *   signed int32 範囲に収まる場合のみ書く。
-   * @throws {Error} このインスタンスが使用不能な状態 (close 済み、以前の失敗、または他の呼び出しが
-   *   実行中) の場合。name をセグメント (`/` 区切り) ごとに見たとき、空文字列 / "." / ".." / "\" ":" を
-   *   含む場合、または末尾が `/` の場合 (downloadZip 側でも同じ検証を行うが、addFile を直接呼ぶ利用者を
-   *   無防備にしないための多層防御として ZipWriter 自身にも検証を持たせている、ValerianDillon/download-helper#17)。
-   *   エンコード後の名前が 65535 bytes (UTF-8) を超える場合 (file name length フィールドが 16 bit のため)。
-   *   このインスタンスの既存エントリ数が上限 (`MAX_ZIP_ENTRY_COUNT` = 65534 件) に達している場合、
-   *   data のバイト数が上限 (`MAX_ZIP_UINT32_FIELD_VALUE` = 0xFFFFFFFF bytes) 以上の場合、または
-   *   この書き込みで central directory の local header offset が同上限に達する場合
-   *   (ZipWriter は ZIP64 を実装しておらず、classic ZIP の uint16 / uint32 フィールドの範囲を
-   *   超えるとフィールド自体が壊れるため、書き込み前に検知して拒否する。ValerianDillon/download-helper#15)
-   */
-  async addFile(name: string, data: Uint8Array, date?: Date): Promise<void> {
-    this.beginOperation('addFile');
-    try {
-      assertValidZipEntryName(name, 'addFile');
-
-      // 公開 API なので引数は Uint8Array のまま受ける。File System Access API の write は
-      // ArrayBuffer backed しか受け付けないので、SharedArrayBuffer backed ならコピーして揃える。
-      const bytes: Uint8Array<ArrayBuffer> =
-        data.buffer instanceof ArrayBuffer ? (data as Uint8Array<ArrayBuffer>) : new Uint8Array(data);
-      // TextEncoder.encode は常に新しい ArrayBuffer を確保する (TypeScript 5.7 未満では
-      // 戻り値が ArrayBufferLike 扱いになるためアサーションで補う)
-      const nameBytes = this.encoder.encode(name) as Uint8Array<ArrayBuffer>;
-      assertValidZipEntryNameByteLength(nameBytes, name, 'addFile');
-      assertZipEntryCountWithinLimit(this.entries.length, 'addFile');
-      assertZipEntrySizeWithinLimit(bytes.length, name, 'addFile');
-      const fileCrc = crc32(bytes);
-      const localHeaderOffset = this.offset;
-      // この後 CD に local header offset として書く値 (offset 42) が uint32 に収まるかを、
-      // ヘッダを書く前に検証する (ValerianDillon/download-helper#15)
-      assertZipUint32FieldWithinLimit(localHeaderOffset, `addFile ("${name}") の local header offset`);
-
-      const { dosTime, dosDate, extraLfh, extraCd } = buildDateFields(date);
-
-      // Local File Header (30 bytes + name length + extra field length)
-      const header = new ArrayBuffer(ZIP_LOCAL_HEADER_FIXED_BYTES);
-      const view = new DataView(header);
-      view.setUint32(0, 0x04034b50, true); // signature
-      view.setUint16(4, 20, true); // version needed (2.0)
-      view.setUint16(6, 0x0800, true); // general purpose bit flag (bit 11 = UTF-8)
-      view.setUint16(8, 0, true); // compression method (stored)
-      view.setUint16(10, dosTime, true); // mod time
-      view.setUint16(12, dosDate, true); // mod date
-      view.setUint32(14, fileCrc, true); // crc-32
-      view.setUint32(18, bytes.length, true); // compressed size
-      view.setUint32(22, bytes.length, true); // uncompressed size
-      view.setUint16(26, nameBytes.length, true); // file name length
-      view.setUint16(28, extraLfh.length, true); // extra field length
-
-      await this.write(new Uint8Array(header));
-      await this.write(nameBytes);
-      if (extraLfh.length > 0) await this.write(extraLfh);
-      await this.write(bytes);
-
-      // 最後の write() が resolve してからこの行に来るまでの間 (await this.write(bytes) の継続が挟む
-      // マイクロタスク境界) にも、公開 abort() が割り込む窓が残るため、entries.push() 直前で再確認する
-      // (ValerianDillon/download-helper#17 フォローアップ)
-      this.assertStillOpen('addFile');
-
-      this.entries.push({
-        name: nameBytes,
-        crc: fileCrc,
-        size: bytes.length,
-        offset: localHeaderOffset,
-        dosTime,
-        dosDate,
-        extraCd,
-        externalAttr: 0,
-      });
-    } catch (e) {
-      await this.abortOnFailure(e);
-      throw e;
-    } finally {
-      this.inFlight = false;
-    }
-  }
-
-  /**
-   * ディレクトリエントリを ZIP に追加する
-   * @param name ZIP 内のディレクトリパス (UTF-8)。末尾が `/` でなければ自動的に付与する
-   * @param date 任意。addFile と同一の日時ロジック (DOS time/date + NTFS Extra + Extended Timestamp) を適用する。
-   *   省略または Invalid Date の場合は DOS time/date = 0、extra field なし
-   * @throws {Error} このインスタンスが使用不能な状態 (close 済み、以前の失敗、または他の呼び出しが
-   *   実行中) の場合。正規化後の名前をセグメント (`/` 区切り) ごとに見たとき、空文字列 / "." / ".." /
-   *   `\` `:` を含むセグメントがある場合 (name が空文字列、または先頭が `/` の場合を含む)。
-   *   APPNOTE 4.4.17.1 が ZIP 内のパスを相対パスに限り、先頭 `/` を禁じるため。
-   *   addFile と同じ検証をセグメント単位で適用するため、drive letter (`C:/dir`) や `\` 区切りも拒否する
-   *   (ValerianDillon/download-helper#14 時点では addFile と非対称にしないため未検証としていたが、ValerianDillon/download-helper#17 で addFile 側にも
-   *   検証を追加したため、この非対称は解消されている)。
-   *   エンコード後の名前が 65535 bytes (UTF-8) を超える場合 (file name length フィールドが 16 bit のため)。
-   *   このインスタンスの既存エントリ数が上限 (`MAX_ZIP_ENTRY_COUNT` = 65534 件) に達している場合、
-   *   またはこの書き込みで central directory の local header offset が上限
-   *   (`MAX_ZIP_UINT32_FIELD_VALUE` = 0xFFFFFFFF bytes) に達する場合 (addFile と同じ ZIP64 非対応の
-   *   理由による書き込み前の検知。ValerianDillon/download-helper#15)
-   */
-  async addDirectory(name: string, date?: Date): Promise<void> {
-    this.beginOperation('addDirectory');
-    try {
-      const dirName = name.endsWith('/') ? name : `${name}/`;
-      assertValidZipEntryName(dirName, 'addDirectory');
-
-      const nameBytes = this.encoder.encode(dirName) as Uint8Array<ArrayBuffer>;
-      assertValidZipEntryNameByteLength(nameBytes, dirName, 'addDirectory');
-      assertZipEntryCountWithinLimit(this.entries.length, 'addDirectory');
-      const localHeaderOffset = this.offset;
-      // addFile と同様、CD に書く local header offset (offset 42) を書き込み前に検証する (ValerianDillon/download-helper#15)。
-      // ディレクトリエントリはデータ本体を持たずサイズは常に 0 のため、サイズ上限の検査は不要
-      assertZipUint32FieldWithinLimit(localHeaderOffset, `addDirectory ("${dirName}") の local header offset`);
-
-      const { dosTime, dosDate, extraLfh, extraCd } = buildDateFields(date);
-
-      // Local File Header (30 bytes + name length + extra field length)。CRC / size は常に 0、データ本体は書かない
-      const header = new ArrayBuffer(ZIP_LOCAL_HEADER_FIXED_BYTES);
-      const view = new DataView(header);
-      view.setUint32(0, 0x04034b50, true); // signature
-      view.setUint16(4, 20, true); // version needed (2.0)
-      view.setUint16(6, 0x0800, true); // general purpose bit flag (bit 11 = UTF-8)
-      view.setUint16(8, 0, true); // compression method (stored)
-      view.setUint16(10, dosTime, true); // mod time
-      view.setUint16(12, dosDate, true); // mod date
-      view.setUint32(14, 0, true); // crc-32
-      view.setUint32(18, 0, true); // compressed size
-      view.setUint32(22, 0, true); // uncompressed size
-      view.setUint16(26, nameBytes.length, true); // file name length
-      view.setUint16(28, extraLfh.length, true); // extra field length
-
-      await this.write(new Uint8Array(header));
-      await this.write(nameBytes);
-      if (extraLfh.length > 0) await this.write(extraLfh);
-
-      // addFile と同様、最後の write() の resolve から entries.push() までの窓を塞ぐ (ValerianDillon/download-helper#17 フォローアップ)
-      this.assertStillOpen('addDirectory');
-
-      this.entries.push({
-        name: nameBytes,
-        crc: 0,
-        size: 0,
-        offset: localHeaderOffset,
-        dosTime,
-        dosDate,
-        extraCd,
-        externalAttr: 0x10, // FILE_ATTRIBUTE_DIRECTORY
-      });
-    } catch (e) {
-      await this.abortOnFailure(e);
-      throw e;
-    } finally {
-      this.inFlight = false;
-    }
-  }
-
-  /**
-   * Central Directory と EOCD を書き込み、ストリームを閉じる
-   *
-   * 既知の制限 (ZIP64 未対応): EOCD のエントリ数 (下記 offset 8/10) と LFH/CD の compressed / uncompressed size
-   * (addFile 内、offset 18/22 および 20/24)、CD の local header offset (offset 42)、EOCD の cdSize / cdOffset
-   * (offset 12/16) はいずれも uint16 または uint32 に直接値を書いており、ZIP64 の拡張フィールドを持たない。
-   * `0xFFFF` / `0xFFFFFFFF` は APPNOTE 4.4.1.4 が定める ZIP64 の sentinel 値のため、これらのフィールドが
-   * それに達すると本来は壊れた ZIP になる。ValerianDillon/download-helper#15 でこれを検知するようにしたため、実際には
-   * エントリ数が上限 (`MAX_ZIP_ENTRY_COUNT` = 65534 件) に達している場合、または cdOffset / cdSize が
-   * 上限 (`MAX_ZIP_UINT32_FIELD_VALUE` = 0xFFFFFFFF bytes) に達する場合は、CD / EOCD を書く前に例外を
-   * 投げて拒否する (根本解決である ZIP64 の実装ではなく、上限超過の検知と失敗に留めている。ZIP64 の
-   * 実装が必要になった場合は改めて判断する)。単一エントリのサイズ上限は addFile 側で検証済みのため、
-   * ここでは entries.length と cdOffset / cdSize のみを検証すればよい。
-   * ディレクトリエントリの追加でエントリ数が「投稿数 + 1」増える分、上限に到達しやすくなる点に留意する。
-   * @throws {Error} このインスタンスが使用不能な状態 (close 済み、以前の失敗、または他の呼び出しが
-   *   実行中) の場合 (ValerianDillon/download-helper#17 フォローアップ)。central directory の offset または size が上限
-   *   (`MAX_ZIP_UINT32_FIELD_VALUE` = 0xFFFFFFFF bytes) 以上になる場合 (ValerianDillon/download-helper#15)
-   */
-  async close(): Promise<void> {
-    this.beginOperation('close');
-    try {
-      const cdOffset = this.offset;
-      // EOCD の cdOffset フィールド (offset 16, uint32) が収まるかを CD を書く前に検証する (ValerianDillon/download-helper#15)
-      assertZipUint32FieldWithinLimit(cdOffset, 'close の central directory offset (cdOffset)');
-
-      // central directory 全体のサイズを、実際に書き込む前に事前計算して検証する (ValerianDillon/download-helper#15)。
-      // 各エントリの CD レコードは 46 bytes 固定 + 名前長 + extra field 長であり、この時点で
-      // entries は確定済みなので、実際の書き込みと同じ計算を先取りしてよい
-      let predictedCdSize = 0;
-      for (const entry of this.entries) {
-        predictedCdSize += ZIP_CENTRAL_HEADER_FIXED_BYTES + entry.name.length + entry.extraCd.length;
-      }
-      // EOCD の cdSize フィールド (offset 12, uint32) が収まるかを CD を書く前に検証する (ValerianDillon/download-helper#15)
-      assertZipUint32FieldWithinLimit(predictedCdSize, 'close の central directory size (cdSize)');
-
-      for (const entry of this.entries) {
-        const cdHeader = new ArrayBuffer(ZIP_CENTRAL_HEADER_FIXED_BYTES);
-        const view = new DataView(cdHeader);
-        view.setUint32(0, 0x02014b50, true); // signature
-        view.setUint16(4, 20, true); // version made by
-        view.setUint16(6, 20, true); // version needed
-        view.setUint16(8, 0x0800, true); // general purpose bit flag (UTF-8)
-        view.setUint16(10, 0, true); // compression method
-        view.setUint16(12, entry.dosTime, true); // mod time
-        view.setUint16(14, entry.dosDate, true); // mod date
-        view.setUint32(16, entry.crc, true); // crc-32
-        view.setUint32(20, entry.size, true); // compressed size
-        view.setUint32(24, entry.size, true); // uncompressed size
-        view.setUint16(28, entry.name.length, true); // file name length
-        view.setUint16(30, entry.extraCd.length, true); // extra field length
-        view.setUint16(32, 0, true); // file comment length
-        view.setUint16(34, 0, true); // disk number start
-        view.setUint16(36, 0, true); // internal file attributes
-        view.setUint32(38, entry.externalAttr, true); // external file attributes
-        view.setUint32(42, entry.offset, true); // local header offset
-
-        await this.write(new Uint8Array(cdHeader));
-        await this.write(entry.name);
-        if (entry.extraCd.length > 0) await this.write(entry.extraCd);
-      }
-
-      const cdSize = this.offset - cdOffset;
-
-      // End of Central Directory Record (22 bytes)
-      const eocd = new ArrayBuffer(22);
-      const eocdView = new DataView(eocd);
-      eocdView.setUint32(0, 0x06054b50, true); // signature
-      eocdView.setUint16(4, 0, true); // disk number
-      eocdView.setUint16(6, 0, true); // CD disk number
-      eocdView.setUint16(8, this.entries.length, true); // CD entries on this disk
-      eocdView.setUint16(10, this.entries.length, true); // total CD entries
-      eocdView.setUint32(12, cdSize, true); // CD size
-      eocdView.setUint32(16, cdOffset, true); // CD offset
-      eocdView.setUint16(20, 0, true); // comment length
-
-      await this.write(new Uint8Array(eocd));
-      await this.writable.close();
-      // ここに到達した時点で state は必ず 'open' のままである: close 実行中は inFlight === 'close' であり、
-      // 公開 abort() はその間例外を投げて拒否するため (state を書き換える経路を持たない)、close 自身の
-      // catch (state = 'failed') 以外に state を動かす者がいない。したがってこの代入が 'failed' を
-      // 上書きしてしまうことはない (ValerianDillon/download-helper#17 フォローアップ)。
-      this.state = 'closed';
-    } catch (e) {
-      await this.abortOnFailure(e);
-      throw e;
-    } finally {
-      this.inFlight = false;
-    }
-  }
-
-  /**
-   * 外部 (downloadZip など、ZipWriter の外側のコード) で発生した例外に対してストリームを破棄するための
-   * public API (ValerianDillon/download-helper#17 フォローアップ)。addFile / addDirectory / close はコールバックを持たず内部で
-   * 完結するため abortOnFailure で自己完結できるが、downloadZip は fetchFile / log / progress /
-   * remainTime という呼び出し側のコールバックを挟んでおり、これらが投げた例外は ZipWriter の外で
-   * catch することになる。その catch から呼ぶための入口がこのメソッドである。
-   *
-   * close 実行中 (inFlight === 'close') は例外を投げて拒否する。Streams 仕様上、in-flight の close は
-   * abort で中断されず close の完了が優先されるため、ここで abort を受理して成功したように見せると、
-   * 実際には close が完走してファイルがコミットされているのに abort 側は「破棄できた」と誤認する
-   * (state を無条件に 'closed' で上書きする経路にもなり、既に 'failed' にした状態を握りつぶしうる)。
-   * 呼び出し側には close 自身の結果 (成功/失敗) を待たせるのが誠実なので、ここでは例外にして
-   * 「今は中断できない、close の完了を待て」と伝える。
-   *
-   * close 実行中でなく、かつ既に 'open' でない (close 済み、または addFile/addDirectory/close 自身の
-   * 失敗で既に abort 済み) 場合は no-op にする。ここでの判定はあくまで早期リターンの最適化であり、
-   * 実際に二重 abort を防いでいるのは abortOnFailure 側の同じチェックである (in-flight な
-   * addFile/addDirectory の I/O 待ち中に abort() が呼ばれるレースでは、ここでの判定時点では
-   * まだ 'open' のままになりうるため。詳細は abortOnFailure のコメントを参照)。
-   * @param reason 破棄理由 (writable.abort() に渡される)
-   * @throws {Error} close が実行中の場合
-   */
-  async abort(reason?: unknown): Promise<void> {
-    if (this.inFlight === 'close') {
-      throw new Error('ZipWriter.abort: close 実行中のため abort できません。close の完了を待ってください');
-    }
-    if (this.state !== 'open') return;
-    await this.abortOnFailure(reason);
-  }
-
-  /**
-   * writable への実書き込み。addFile / addDirectory / close の各書き込み点から呼ばれる。
-   *
-   * Streams 仕様は abort() が保留中の write() を必ず reject することを保証しない。そのため、
-   * addFile / addDirectory の I/O 待ち中に公開 abort() が呼ばれても、この write() 自体は正常に
-   * resolve してしまいうる。それを検出しないと、addFile / addDirectory が abort 後も「書けた」まま
-   * 成功として resolve してしまう (契約の嘘になる。ZIP の実コミットは close() 側で state を見て
-   * 弾かれるため実際には起きないが、呼び出し元への戻り値としての嘘は起きる)。
-   * そこで実書き込みが resolve した直後に state を再確認し、'open' でなくなっていれば例外を投げる。
-   * close() は in-flight 中は公開 abort() 自体が拒否される (別項参照) ため、close 自身の CD / EOCD
-   * 書き込みではこのチェックは通常発火しない。
-   * @throws {Error} 書き込みが resolve した時点で state が 'open' でなくなっていた場合 (ValerianDillon/download-helper#17 フォローアップ)
-   */
-  private async write(data: Uint8Array<ArrayBuffer>): Promise<void> {
-    await this.writable.write(data);
-    if (this.state !== 'open') {
-      throw new Error('ZipWriter: 書き込み中に abort されました');
-    }
-    this.offset += data.length;
-  }
-
-  /**
-   * state が 'open' のままであることを再確認する (ValerianDillon/download-helper#17 フォローアップ)。
-   * write() 内のチェックは、その write() 自身が resolve した時点の state しか見られない。
-   * addFile / addDirectory では、最後の write() が resolve してから entries.push() に到達するまでの間にも
-   * (呼び出し元での `await this.write(...)` の継続がマイクロタスク境界を挟むため) 公開 abort() が
-   * 割り込む窓が残る。entries.push() 直前でこの確認を挟むことでその窓を塞ぐ。
-   * @throws {Error} state が 'open' でない場合
-   */
-  private assertStillOpen(method: 'addFile' | 'addDirectory'): void {
-    if (this.state !== 'open') {
-      throw new Error(`ZipWriter.${method}: 書き込み中に abort されました`);
-    }
-  }
-
-  /**
-   * addFile / addDirectory / close の共通の入口処理 (ValerianDillon/download-helper#17 フォローアップ)。
-   * - close 済み、または以前の失敗で terminal 状態になっている場合は使用不可として例外を投げる
-   * - 既に他の呼び出しが実行中 (inFlight) の場合も、並行呼び出しは誤用として即座に例外を投げる
-   *   (「直列化して待たせる」のではなく「検出して拒否する」方針。暗黙の直列化はキュー順序の保証という
-   *   新しい契約を増やすため採らない)
-   * - 上記のいずれにも該当しなければ inFlight に method 自身を立てる (公開 abort() が 'close' 実行中かを
-   *   区別できるようにするため、単なる boolean ではなく操作種別を保持する)。
-   *   呼び出し元は必ず finally で inFlight を false に戻すこと
-   * @throws {Error} 上記のいずれかに該当する場合
-   */
-  private beginOperation(method: 'addFile' | 'addDirectory' | 'close'): void {
-    if (this.state === 'failed') {
-      throw new Error(`ZipWriter.${method}: 以前の失敗により使用不可です`);
-    }
-    if (this.state === 'closed') {
-      throw new Error(`ZipWriter.${method}: close 済みのため使用不可です`);
-    }
-    if (this.inFlight !== false) {
-      throw new Error(
-        `ZipWriter.${method}: 別の呼び出しが実行中です (ZipWriter は呼び出しごとに await してから次を呼ぶ直列利用が前提です)`,
-      );
-    }
-    this.inFlight = method;
-  }
-
-  /**
-   * 書き込み中に例外が発生した場合のストリーム cleanup (ValerianDillon/download-helper#17)。
-   * `createWritable()` で得たストリームは、close() を呼ばない限り書き込み先の実ファイルへ反映されない
-   * (File System Access API の仕様上、変更は close() で初めてコミットされる)。
-   * そのため、addFile / addDirectory / close の途中で例外が発生した場合は、
-   * 中途半端な (Central Directory / EOCD を欠いた壊れた) ZIP を実ファイルとしてコミットしてしまわないよう、
-   * close() ではなく abort() でストリームを破棄する。abort() 自体の失敗は元の例外を握りつぶさないよう無視する。
-   *
-   * 冒頭の `state !== 'open'` チェックが二重 abort 防止の実体である (ValerianDillon/download-helper#17 フォローアップ)。
-   * 公開 abort() は in-flight (addFile/addDirectory/close の I/O 待ち中) かどうかを考慮しないため、
-   * 進行中の操作の write() 待ちの最中に外部から abort() が呼ばれるレースが起こりうる。
-   * このとき abort() 経由の呼び出しが先に writable.abort() を発火させ、それによって進行中の write() が
-   * reject されると、進行中メソッド自身の catch も abortOnFailure を呼ぶため、対策が無いと
-   * writable.abort() が二重に実行されてしまう。
-   * ここでの「state を確認してから 'failed' に遷移させ、その後で writable.abort() を await する」という
-   * 順序が対策になっている。チェックと代入の間に await を挟まないため単一スレッドの JS 上では
-   * 不可分に実行され、2 つの呼び出しが競合しても後着側は必ず `state !== 'open'` を見て no-op になる。
-   * state は abort() の成否に関わらず 'failed' のまま維持し、以後のすべての呼び出しを
-   * beginOperation で拒否することで、「失敗後もまだ生きているストリームへの書き込みが通ってしまう」
-   * 問題も防ぐ。
-   */
-  private async abortOnFailure(reason: unknown): Promise<void> {
-    if (this.state !== 'open') return;
-    this.state = 'failed';
-    try {
-      await this.writable.abort(reason);
-    } catch {
-      // abort 自体の失敗は元の例外を握りつぶさないよう無視する
-    }
-  }
-}
-
-/**
  * 実際のダウンロードで使う ZIP64 対応 writer。
  *
- * 公開済みの `ZipWriter` はバイト列と失敗条件を固定したテスト互換のために残す。
- * ZIP 生成経路では、4 GiB を超えた時点で ZIP64 へ自動移行できる zip.js を使う。
+ * 4 GiB を超えた時点で ZIP64 へ自動移行できる zip.js を使う。
  * archive path の検証と衝突検査は、この writer へ到達する前の `preflight` が引き続き担う。
  */
 class Zip64StreamWriter {
@@ -2649,21 +1846,11 @@ function zipDateOptions(
 }
 
 /**
- * ZIP の上限のうち、入力の構造と archive 名から超過が確定するものを検出する。
+ * 完成形のエントリ名が ZIP の上限 (UTF-8 で 65,535 bytes) を超えるものを検出する。
  *
- * `ZipWriter` はエントリ名の UTF-8 バイト長・エントリ数・central directory の offset / size を
- * 書き込み時に検査するが、そこまで進むと既に picker が対象ファイルを空にしている。
- * 入力から超過が確定するぶんだけを先に弾く。
- *
- * 数えるのは**中断せずに完走した場合に必ず書かれるエントリ**である。ルートの 3 件
- * (ディレクトリ / `index.html` / `download-manifest.json`) と、投稿ごとの 3 件
- * (ディレクトリ / `post.json` / 本文選択時の `index.html`)。カバーと添付は取得に失敗すれば書かれないので
- * 数えない。上限側で数えて弾くと、一部の取得が失敗すれば収まるダウンロードまで拒否することになる。
- *
- * offset と size は**名前と固定ヘッダだけで積んだ下限**で見る。extra field と本体のバイト数は
- * 加算方向にしか効かないので、それらを 0 として積んだ値が上限を超えるなら実際の書き込みでも必ず超える。
- * 逆に下限が収まっていても実際には超えうる。固定で書かれる本文と日時 extra は入力から確定するが、
- * 積まない (理由は `preflight` の JSDoc 参照)。
+ * 書き込みを始めてから失敗すると、そのときには既に picker が対象ファイルを空にしている。
+ * エントリ名の長さは ZIP64 でも拡張されず、archive 名だけで確定するので、先に弾く。
+ * エントリ数、offset、central directory の大きさは ZIP64 で表現できるので見ない。
  * @param plan preflight が組み立てた書き込み計画
  * @internal
  */
@@ -2684,22 +1871,23 @@ function assertZipLimitsFromInput(plan: PreflightResult): void {
     }
   };
 
-  const account = (nameBytes: number, describe: () => string) => {
-    assertNameLength(nameBytes, describe);
-  };
-
-  account(idBytes + separator, () => `${plan.encodedId}/`);
-  account(idBytes + separator + byteLength('index.html'), () => `${plan.encodedId}/index.html`);
-  account(idBytes + separator + byteLength('download-manifest.json'), () => `${plan.encodedId}/download-manifest.json`);
+  assertNameLength(idBytes + separator, () => `${plan.encodedId}/`);
+  assertNameLength(idBytes + separator + byteLength('index.html'), () => `${plan.encodedId}/index.html`);
+  assertNameLength(
+    idBytes + separator + byteLength('download-manifest.json'),
+    () => `${plan.encodedId}/download-manifest.json`,
+  );
   for (const post of plan.posts) {
     const dirBytes = idBytes + separator + byteLength(post.directory);
     const dir = () => `${plan.encodedId}/${post.directory}`;
-    account(dirBytes + separator, () => `${dir()}/`);
-    account(dirBytes + separator + byteLength(post.metadataFileName), () => `${dir()}/${post.metadataFileName}`);
+    assertNameLength(dirBytes + separator, () => `${dir()}/`);
+    assertNameLength(
+      dirBytes + separator + byteLength(post.metadataFileName),
+      () => `${dir()}/${post.metadataFileName}`,
+    );
     if (post.bodyIncluded) {
-      account(dirBytes + separator + byteLength('index.html'), () => `${dir()}/index.html`);
+      assertNameLength(dirBytes + separator + byteLength('index.html'), () => `${dir()}/index.html`);
     }
-    // カバーと添付は取得に失敗すれば書かれないので件数とバイト数には積まない。長さだけ検査する
     if (post.coverName !== undefined) {
       const coverName = post.coverName;
       assertNameLength(dirBytes + separator + byteLength(coverName), () => `${dir()}/${coverName}`);
@@ -2747,7 +1935,7 @@ export type PreflightResult = {
 };
 
 /**
- * downloadZip の挙動を差し替えるためのオプション
+ * downloadZip のオプション
  */
 export type DownloadZipOptions = {
   /** 指定時は showSaveFilePicker を呼ばずこのハンドルに書き込む */
@@ -2755,13 +1943,13 @@ export type DownloadZipOptions = {
   /** 中断用。投稿ループ / ファイルループの先頭で aborted を確認する */
   signal?: AbortSignal;
   /**
-   * ファイル取得処理の差し替え (未指定時は DownloadUtils.fetchWithLimit を使う)。
+   * ファイル取得処理。
    * 第 3 引数の context.kind で、取得対象がカバー画像 (`cover`) か投稿内添付ファイル (`file`) かを
    * 呼び出し側に伝える (ValerianDillon/download-helper#13)。ファイル名からの推測はカバー画像と同名の添付ファイルがあり得るため
    * 安定しないので、downloadZip 側から明示的に渡す。
    * 引数が 2 つの既存関数もそのまま代入できる (TypeScript では引数の少ない関数は代入可能なため後方互換)。
    */
-  fetchFile?: (url: string, name: string, context: { kind: 'cover' | 'file' }) => Promise<Blob | null>;
+  fetchFile: (url: string, name: string, context: { kind: 'cover' | 'file' }) => Promise<Blob | null>;
 };
 
 /**
@@ -2826,8 +2014,7 @@ export type AssetWriteResult = {
 /**
  * ZIP パスの 1 セグメントとして安全か検証する。
  * 空文字列 / "/" "\" ":" を含むもの、制御文字 (U+0000-U+001F, U+007F) を含むものを拒否する。
- * downloadZip の事前検証 (encodedId / post.encodedName / post.cover.name / file.encodedName) と
- * ZipWriter.addFile / addDirectory 自体の入力検証 (assertValidZipEntryName 経由) の両方で共有する。
+ * downloadZip の事前検証 (encodedId / post.encodedName / post.cover.name / file.encodedName) で使う。
  * cover.name / file.encodedName はパス区切りを含まない 1 セグメント名である前提のため、
  * これらにも同じ検証をそのまま適用してよい (ValerianDillon/download-helper#17)。
  * post.encodedName 等は isDownloadJsonObj で型 (string) すら検証されないため、value を unknown として受ける
@@ -2846,55 +2033,6 @@ function isValidPathSegment(value: unknown): value is string {
   if (/[\u0000-\u001f\u007f]/.test(value)) return false;
   const trimmedTrailing = value.replace(/[ .]+$/, '');
   return trimmedTrailing.length > 0 && trimmedTrailing !== '.' && trimmedTrailing !== '..';
-}
-
-/**
- * ZIP エントリ名 (`/` 区切りの複数セグメントパス) の各セグメントを isValidPathSegment で検証する。
- * ZipWriter.addFile / addDirectory 自体への入力検証用で、結合済みのエントリ名をまとめて検証する。
- * downloadZip の事前検証はフィールドごとに isValidPathSegment を個別に呼ぶため、
- * ロジックの実体 (isValidPathSegment) は共有しつつ、ここでは呼び出し形だけをまとめている (重複実装を避ける)。
- * 末尾 `/` の扱いは method によって非対称にする。addDirectory は呼び出し元 (このファイル内の addDirectory)
- * が必ず正規化後の "dir/" 形式で渡すため、末尾の `/` を 1 つだけ取り除いてから分割する。
- * addFile は取り除かない。取り除いてしまうと `addFile("dir/", data)` のような、名前上はディレクトリなのに
- * データ本体を持つ矛盾したエントリを許してしまうため、末尾 `/` は素通しでセグメント分割にかけ、
- * 分割で生じる空文字列セグメントとして isValidPathSegment に拒否させる (ValerianDillon/download-helper#17 フォローアップ)。
- * @param name 検証対象のエントリ名
- * @param method エラーメッセージに含める呼び出し元メソッド名。addDirectory の場合のみ末尾 `/` を除去する
- * @throws {Error} いずれかのセグメントが isValidPathSegment を満たさない場合
- *   (空文字列 / "." / ".." / "/" "\" ":" を含む。空文字列は name が空、先頭・末尾が `/`、または `//` の埋め込みで発生する)
- * @internal
- */
-function assertValidZipEntryName(name: string, method: 'addFile' | 'addDirectory'): void {
-  const segmentsSource = method === 'addDirectory' && name.endsWith('/') ? name.slice(0, -1) : name;
-  for (const segment of segmentsSource.split('/')) {
-    if (!isValidPathSegment(segment)) {
-      throw new Error(`ZipWriter.${method}: 不正な ZIP エントリ名です (${JSON.stringify(name)})`);
-    }
-  }
-}
-
-/**
- * ZIP エントリ名の UTF-8 バイト長を検証する。
- * LFH / CD の file name length フィールドは 16 bit (uint16) のため、65535 bytes を超える名前を
- * そのまま書くと setUint16 が値を切り詰め、直後に書く名前バイト列自体は全長書き込まれてしまい、
- * 後続のデータ (extra field やファイル本体) の位置がずれた壊れた ZIP になる。
- * 入力は非信頼という前提のため、約 64 KiB の名前は実際に発生しうる (ValerianDillon/download-helper#17 フォローアップ)。
- * @param nameBytes エンコード後のエントリ名バイト列
- * @param name エラーメッセージ用の元の名前 (addDirectory の場合は正規化後の "dir/" 形式)
- * @param method エラーメッセージに含める呼び出し元メソッド名
- * @throws {Error} nameBytes.length が 65535 を超える場合
- * @internal
- */
-function assertValidZipEntryNameByteLength(
-  nameBytes: Uint8Array,
-  name: string,
-  method: 'addFile' | 'addDirectory',
-): void {
-  if (nameBytes.length > 0xffff) {
-    throw new Error(
-      `ZipWriter.${method}: エントリ名が長すぎます (UTF-8 ${nameBytes.length} bytes, 上限 65535 bytes): ${JSON.stringify(name)}`,
-    );
-  }
 }
 
 /**
@@ -3379,8 +2517,7 @@ export class DownloadHelper {
    *   利用側が自分で picker を開く経路では `preflight` が 2 回走る (利用側の事前実行と `downloadZip`
    *   冒頭の実行)。呼び出しごとに違う名前を返す実装を渡すと 2 回の結果が食い違い、事前検証を通った
    *   のに保存先を確保した後で初めて失敗する。
-   *   通信やスリープを行う他のメソッド (`httpGetAs` / `fetchWithLimit` / `sleep` / `embedScript`) は
-   *   この要求の対象外である
+   *   スリープを行う `sleep` はこの要求の対象外である
    */
   constructor(utils: DownloadUtils) {
     this.utils = utils;
@@ -3403,122 +2540,6 @@ export class DownloadHelper {
   };
 
   /**
-   * ダウンロード用のUIを作成する
-   * @param title ダウンローダーの名前
-   */
-  async createDownloadUI(title: string) {
-    document.head.innerHTML = '';
-    document.body.innerHTML = '';
-    document.getElementsByTagName('html')[0].style.height = '100%';
-    document.body.style.height = '100%';
-    document.body.style.margin = '0';
-    document.title = title;
-
-    const bootLink = document.createElement('link');
-    bootLink.href = this.bootCSS.href;
-    bootLink.rel = 'stylesheet';
-    bootLink.integrity = this.bootCSS.integrity;
-    bootLink.crossOrigin = 'anonymous';
-    document.head.appendChild(bootLink);
-
-    const bodyDiv = document.createElement('div');
-    bodyDiv.style.display = 'flex';
-    bodyDiv.style.alignItems = 'center';
-    bodyDiv.style.justifyContent = 'center';
-    bodyDiv.style.flexDirection = 'column';
-    bodyDiv.style.height = '100%';
-    const inputDiv = document.createElement('div');
-    inputDiv.className = 'input-group mb-2';
-    inputDiv.style.width = '400px';
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'form-control';
-    input.placeholder = 'ここにJSONを貼り付け';
-    inputDiv.appendChild(input);
-    const button = document.createElement('button');
-    button.className = 'btn btn-outline-secondary btn-labeled';
-    button.type = 'button';
-    button.innerText = 'Download';
-    inputDiv.appendChild(button);
-    bodyDiv.appendChild(inputDiv);
-    const progressDiv = document.createElement('div');
-    progressDiv.className = 'progress mb-3';
-    progressDiv.style.width = '400px';
-    const progress = document.createElement('div');
-    progress.className = 'progress-bar';
-    progress.style.width = '0%';
-    progress.innerText = '0%';
-    progressDiv.setAttribute('role', 'progressbar');
-    progressDiv.setAttribute('aria-valuemin', '0');
-    progressDiv.setAttribute('aria-valuemax', '100');
-    progressDiv.setAttribute('aria-valuenow', '0');
-    const setProgress = (n: number) => {
-      progressDiv.setAttribute('aria-valuenow', `${n}`);
-      progress.style.width = `${n}%`;
-      progress.innerText = `${n}%`;
-    };
-    progressDiv.appendChild(progress);
-    bodyDiv.appendChild(progressDiv);
-    const infoDiv = document.createElement('div');
-    infoDiv.style.width = '350px';
-    const checkBoxDiv = document.createElement('div');
-    checkBoxDiv.className = 'form-check float-start';
-    const checkBox = document.createElement('input');
-    checkBox.className = 'form-check-input';
-    checkBox.type = 'checkbox';
-    checkBox.id = 'LogCheck';
-    checkBox.checked = true;
-    checkBoxDiv.appendChild(checkBox);
-    const checkBoxLabel = document.createElement('label');
-    checkBoxLabel.className = 'form-check-label';
-    checkBoxLabel.setAttribute('for', 'LogCheck');
-    checkBoxLabel.innerText = 'ログを自動スクロール';
-    checkBoxDiv.appendChild(checkBoxLabel);
-    infoDiv.appendChild(checkBoxDiv);
-    const remainTimeDiv = document.createElement('div');
-    remainTimeDiv.className = 'float-end';
-    remainTimeDiv.innerText = '残りおよそ -:--';
-    const setRemainTime = (r: string) => (remainTimeDiv.innerText = `残りおよそ ${r}`);
-    infoDiv.appendChild(remainTimeDiv);
-    bodyDiv.appendChild(infoDiv);
-    const textarea = document.createElement('textarea');
-    textarea.className = 'form-control';
-    textarea.readOnly = true;
-    textarea.style.resize = 'both';
-    textarea.style.width = '500px';
-    textarea.style.height = '80px';
-    const textLog = (t: string) => {
-      textarea.value += `${t}\n`;
-      if (checkBox.checked) {
-        textarea.scrollTop = textarea.scrollHeight;
-      }
-    };
-    bodyDiv.appendChild(textarea);
-    document.body.appendChild(bodyDiv);
-
-    const bootScript = document.createElement('script');
-    bootScript.src = this.bootJS.src;
-    bootScript.integrity = this.bootJS.integrity;
-    bootScript.crossOrigin = 'anonymous';
-    document.body.appendChild(bootScript);
-    const downloadFun = this.downloadZip.bind(this);
-
-    button.onclick = async () => {
-      button.disabled = true;
-      const loadingFun = (event: BeforeUnloadEvent) => (event.returnValue = `downloading`);
-      window.addEventListener('beforeunload', loadingFun);
-      try {
-        await downloadFun(JSON.parse(input.value), setProgress, textLog, setRemainTime);
-      } catch (e) {
-        textLog('エラー出た');
-        console.error(e);
-      } finally {
-        window.removeEventListener('beforeunload', loadingFun);
-      }
-    };
-  }
-
-  /**
    * ZIPでダウンロード
    *
    * progress / log / remainTime は同期コールバック限定である。戻り値型が void のため async 関数も
@@ -3529,7 +2550,7 @@ export class DownloadHelper {
    * @param progress 進捗率出力関数 (同期)
    * @param log ログ出力関数 (同期)
    * @param remainTime 終了予測出力関数 (同期)
-   * @param options handle/signal/fetchFile を差し替えるためのオプション (省略時は従来どおりの挙動)
+   * @param options ファイル取得処理 (必須)、書き込み先のハンドル、中断用の signal
    * @returns 処理結果 (ValerianDillon/download-helper#13)。各件数の定義は DownloadZipResult のコメントを参照
    */
   async downloadZip(
@@ -3537,7 +2558,7 @@ export class DownloadHelper {
     progress: (n: number) => void,
     log: (s: string) => void,
     remainTime: (r: string) => void,
-    options?: DownloadZipOptions,
+    options: DownloadZipOptions,
   ): Promise<DownloadZipResult> {
     // 入力だけで判定できる失敗はすべてここで出す。picker より前に置くのは、
     // showSaveFilePicker が解決した時点で対象ファイルの中身が空になるため (preflight 参照)。
@@ -3546,20 +2567,15 @@ export class DownloadHelper {
     const { json: downloadObj, manifest, encodedId, posts: postPlans } = this.preflight(input);
     const utils = this.utils;
 
-    const handle = options?.handle ?? (await showSaveFilePicker({ suggestedName: `${encodedId}.zip` }));
+    const handle = options.handle ?? (await showSaveFilePicker({ suggestedName: `${encodedId}.zip` }));
     const writable = await handle.createWritable();
     const zip = new Zip64StreamWriter(writable);
 
     // createWritable() 以降の ZIP 生成処理全体を try/catch で囲む。fetchFile / log / progress / remainTime は
     // 呼び出し側が渡すコールバックであり、これらが例外を投げても writable が未 close のまま残らないようにする
-    // (toUint8Array 内の Blob.arrayBuffer も同様に投げうる)。zip.addFile 等が投げた場合は ZipWriter が内部で
-    // 既に abort 済み (terminal) のため、ここでの zip.abort は no-op になる。
+    // (toUint8Array 内の Blob.arrayBuffer や zip.addFile も同様に投げうる)。
     try {
-      // 既定 fetchFile も 3 引数の型に揃えておく (options?.fetchFile との ?? の結果が 3 引数の型で
-      // 確定するようにするため。2 引数の関数リテラルのままだと fetchFile(url, name, context) の
-      // 呼び出しで型検査上の引数過多になる)
-      const fetchFile: NonNullable<DownloadZipOptions['fetchFile']> =
-        options?.fetchFile ?? ((url: string, name: string) => utils.fetchWithLimit({ url, name }, 1));
+      const { fetchFile } = options;
 
       const enqueue = async (fileBits: BlobPart[], path: string, date?: Date) => {
         await zip.addFile(`${encodedId}/${path}`, await toUint8Array(fileBits), date);
@@ -3619,7 +2635,7 @@ export class DownloadHelper {
       // 投稿処理
       let postCount = 0;
       postLoop: for (const [postIndex, post] of downloadObj.posts.entries()) {
-        if (options?.signal?.aborted) {
+        if (options.signal?.aborted) {
           aborted = true;
           break;
         }
@@ -3652,7 +2668,7 @@ export class DownloadHelper {
             await enqueue([blob], `${plan.directory}/${coverName}`, postDate);
             writtenFileCount++;
             recordAsset(`${postIndex}:cover`, 'written');
-          } else if (options?.signal?.aborted) {
+          } else if (options.signal?.aborted) {
             // 中断による null は通信失敗ではないので failedFileCount に数えない。
             // この投稿はカバーを書き終えていないので completedPostCount にも含めない
             aborted = true;
@@ -3667,7 +2683,7 @@ export class DownloadHelper {
         // ファイル処理
         let fileCount = 0;
         for (const [fileIndex, file] of post.files.entries()) {
-          if (options?.signal?.aborted) {
+          if (options.signal?.aborted) {
             aborted = true;
             break postLoop;
           }
@@ -3678,7 +2694,7 @@ export class DownloadHelper {
             await enqueue([blob], `${plan.directory}/${fileName}`, postDate);
             writtenFileCount++;
             recordAsset(`${postIndex}:file:${fileIndex}`, 'written');
-          } else if (options?.signal?.aborted) {
+          } else if (options.signal?.aborted) {
             // 中断による null は通信失敗ではないので failedFileCount に数えない
             aborted = true;
             break postLoop;
@@ -3728,11 +2744,7 @@ export class DownloadHelper {
    * "Set entry's binary data to an empty byte sequence")。保存先を確保してから入力の不備で
    * 落ちると、書くものが無いまま利用者のファイルだけが空になる。
    *
-   * 見るのは、型・パスセグメント・予約名・衝突・エントリ名のバイト長・固定で書かれるエントリ数、
-   * および名前と固定ヘッダだけを積んだ central directory の offset / size の下限である。
-   * **生成物の本文サイズと日時 extra field は積まない** ので、名前は収まるのに本文の大きさで
-   * ZIP32 の上限に達する入力は通ってしまう。積まないのは、本文まで見積もり始めると生成物を丸ごと
-   * 保持する形 (ValerianDillon/download-helper#53 の snapshot 化) へ踏み込むことになり、この API の役割を超えるためである。
+   * 見るのは、型・パスセグメント・予約名・衝突・エントリ名のバイト長である。
    *
    * `downloadZip` は自分で picker を開く場合にそれより前でこれを実行するが、`options.handle` を
    * 渡す利用側は自分で picker を呼ぶので、その前に自分でこれを呼ぶ必要がある。
