@@ -2005,6 +2005,14 @@ export type AssetWriteOutcome = 'written' | 'failed' | 'skipped';
 export type AssetWriteResult = {
   /** `json.posts` での位置。`manifest.posts` も同じ並びなので postId はそこから引ける */
   readonly postIndex: number;
+  /**
+   * カバーか本文アセットかの区別 (`DownloadZipOptions.fetchFile` の `context.kind` と同じ)。
+   *
+   * **アセットの identity の一部ではない。** identity の一部である `ManifestAsset.kind` (`'cover' | 'image' | 'file'`)
+   * とは語彙が違い、ここでの `'file'` は manifest の `image` と `file` の両方に対応する。
+   * manifest と突き合わせるときは `kind` を使わず、投稿の中で `archiveName` だけを使う
+   * (投稿の中で archive 名が重ならないことは、利用側の allocator が保証する必要がある)。
+   */
   readonly kind: 'cover' | 'file';
   /** 投稿ディレクトリからの相対名。`preflight` が検証した archive 名そのもの */
   readonly archiveName: string;
