@@ -92,6 +92,15 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     await drag(page, [600, 1149], [600, 849]);
     await page.setViewportSize({ width: 1200, height: 900 });
 
+    // 投稿が多いときも、高さを決めていないときより一覧を低くしない
+    await list.evaluate((el) => {
+      const row = el.firstElementChild;
+      for (let i = 0; row && i < 30; i++) el.appendChild(row.cloneNode(true));
+    });
+    await drag(page, [600, 849], [600, 749]);
+    expectBox(await boxOf(list), { height: 322 });
+    await drag(page, [600, 749], [600, 849]);
+
     // 窓を狭めると収まる大きさで表示し、広げると元に戻る
     await page.setViewportSize({ width: 500, height: 400 });
     await expect.poll(async () => (await boxOf(frame)).height).toBe(400);
@@ -160,7 +169,7 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
 
 test('設定画面の背景をクリックすると閉じる', async () => {
   const session = await launchAndStartCollecting(JSON_RESPONSES, 'panel-backdrop');
-  const { page, overlay } = session;
+  const { context, page, overlay } = session;
   try {
     page.on('dialog', (dialog) => void dialog.accept());
     await openPanel(page);
@@ -169,6 +178,20 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     const box = await boxOf(overlay.locator('.overlay-frame'));
     await drag(page, [5, 5], [box.x + 100, box.y + box.height - 10]);
     await expect(overlay.locator('h2')).toBeVisible();
+    // タッチでは、パネルの中で離しても pointerup が背景に届く
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    const touch = (type: string, touchPoints: { x: number; y: number }[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type: type as 'touchStart', touchPoints });
+    const y = box.y + box.height / 2;
+    await touch('touchStart', [{ x: box.x - 9, y }]);
+    await touch('touchMove', [{ x: box.x + 3, y }]);
+    await touch('touchEnd', []);
+    await page.waitForTimeout(300);
+    await expect(overlay.locator('h2')).toBeVisible();
+    // FAB は開いているパネルの後ろにある
+    const front = await page.evaluate(() => document.elementFromPoint(innerWidth - 52, innerHeight - 52)?.id);
+    expect(front).toBe('fanbox-downloader-ext-overlay');
     await page.mouse.click(5, 5);
     await expect(overlay.locator('.overlay-backdrop')).toHaveCount(0);
   } finally {
@@ -185,6 +208,12 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await page.setViewportSize({ width: 1200, height: 900 });
     await openPanel(page);
     const initial = await boxOf(frame);
+    // 右端を縦に動かしただけなら、中央に置いたままにする
+    await drag(page, [initial.x + 467, initial.y + 100], [initial.x + 467, initial.y + 130]);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(initial.x + 100);
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(initial.x);
     await drag(page, [initial.x + 40, initial.y + 30], [540, 130]);
     expectBox(await boxOf(frame), { x: 500, y: 100, width: 468 });
 
@@ -213,9 +242,23 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     expectBox(await boxOf(frame), { x: 132, y: 200 });
     await page.setViewportSize({ width: 1200, height: 500 });
     await expect.poll(async () => (await boxOf(frame)).y).toBeLessThan(150);
+    expect((await boxOf(frame)).y).toBeGreaterThanOrEqual(0);
     await page.mouse.up();
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
+
+    // 横へのドラッグの途中で窓が低くなっても、縦の位置は覚え直さない
+    await page.mouse.move(172, 230);
+    await page.mouse.down();
+    await page.mouse.move(272, 230);
+    await page.setViewportSize({ width: 1200, height: 500 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBeLessThan(150);
+    await page.mouse.move(282, 230);
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
+    expectBox(await boxOf(frame), { x: 242, width: 438 });
+    await drag(page, [282, 230], [172, 230]);
 
     // 開いたままの別のタブで大きさを変えた後に、このタブで位置だけを変える
     const other = await context.newPage();

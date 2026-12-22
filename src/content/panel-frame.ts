@@ -21,6 +21,9 @@ type Drag = {
   readonly start: Rect;
   /** null は移動 */
   readonly edge: ResizeEdge | null;
+  /** 押した点から動いた量 */
+  dx: number;
+  dy: number;
   /** 動かしていなければ null。押しただけの操作を、位置を決めた操作として覚えないため */
   rect: Rect | null;
 };
@@ -65,7 +68,8 @@ export class PanelFrame {
       pressedOnBackdrop = e.target === backdrop;
     });
     backdrop.addEventListener('pointerup', (e) => {
-      if (e.target !== backdrop) pressedOnBackdrop = false;
+      // タッチでは、離した場所によらず、押した要素に pointerup が届く
+      if (this.root.elementFromPoint(e.clientX, e.clientY) !== backdrop) pressedOnBackdrop = false;
     });
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop && pressedOnBackdrop) onBackdropClick();
@@ -144,6 +148,8 @@ export class PanelFrame {
       startY: e.clientY,
       start: { left, top, width, height },
       edge,
+      dx: 0,
+      dy: 0,
       rect: null,
     };
     this.frame.setPointerCapture(e.pointerId);
@@ -155,6 +161,8 @@ export class PanelFrame {
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (drag.rect === null && dx === 0 && dy === 0) return;
+    drag.dx = dx;
+    drag.dy = dy;
     const { start, edge } = drag;
     const viewport = this.viewport();
     drag.rect = edge
@@ -168,12 +176,14 @@ export class PanelFrame {
    * 動いていない向きは、中身に合わせた高さや、表示領域に収めるために補正した値でありうる。
    * 大きさだけが動いた向きでは、位置も見えているとおりに覚える。補正する前の位置を残すと、離したときにパネルが動く
    */
-  private layoutAfter({ start, rect }: Drag): PanelLayout {
+  private layoutAfter({ start, edge, dx, dy, rect }: Drag): PanelLayout {
     const { position, sizes } = this.layout;
     if (!rect) return this.layout;
     const size = sizes[this.kind];
-    const movedX = rect.left !== start.left || rect.width !== start.width;
-    const movedY = rect.top !== start.top || rect.height !== start.height;
+    // ドラッグの途中で窓が縮むと、動かしていない向きの値も補正で変わる。ポインターを動かした向きだけを見る
+    const movedX = dx !== 0 && edge !== 'n' && edge !== 's' && (rect.left !== start.left || rect.width !== start.width);
+    const movedY = dy !== 0 && edge !== 'e' && edge !== 'w' && (rect.top !== start.top || rect.height !== start.height);
+    if (!movedX && !movedY) return this.layout;
     return {
       position: {
         left: position && !movedX ? position.left : rect.left,
@@ -182,8 +192,8 @@ export class PanelFrame {
       sizes: {
         ...sizes,
         [this.kind]: {
-          width: rect.width === start.width ? size.width : rect.width,
-          height: rect.height === start.height ? size.height : rect.height,
+          width: movedX && rect.width !== start.width ? rect.width : size.width,
+          height: movedY && rect.height !== start.height ? rect.height : size.height,
         },
       },
     };
