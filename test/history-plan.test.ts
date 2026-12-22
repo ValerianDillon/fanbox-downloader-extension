@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { DownloadUtils, type PostSummary } from 'download-helper/download-helper';
+import { DownloadObject, DownloadUtils, type PostSummary } from 'download-helper/download-helper';
 import { ARCHIVE_FORMAT_VERSION } from '../src/content/archive-path';
 import {
   acquireHistoryForCollect,
@@ -16,7 +16,7 @@ import type {
   SavedPostRecord,
   SavedResult,
 } from '../src/history-record';
-import { HISTORY_SCHEMA_VERSION } from '../src/history-record';
+import { HISTORY_SCHEMA_VERSION, mergeCreatorHistory } from '../src/history-record';
 
 const utils = new DownloadUtils();
 const REVISION = '2024-01-01T00:00:00+09:00';
@@ -150,6 +150,78 @@ describe('履歴を使う収集の準備', () => {
     const history = makeHistory();
 
     expect(prepareHistoryPlan(utils, history).history).toBe(history);
+  });
+
+  // 3 つの保存実績のどの到着順でも、x は 001.jpg、y は 001.png を引き継ぐ
+  const [older, unknownRevision, newest]: SavedGenerationUpdate[] = [
+    {
+      postId: 'p1',
+      archiveDirectory: 'タイトル [p1]',
+      revision: 'r2',
+      archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
+      savedAt: 100,
+      bodyWritten: true,
+      assets: [
+        makeSavedAsset({ assetId: 'x', archiveName: '002.jpg', savedAt: 100 }),
+        makeSavedAsset({ assetId: 'y', archiveName: '001.png', savedAt: 100 }),
+      ],
+    },
+    {
+      postId: 'p1',
+      archiveDirectory: 'タイトル [p1]',
+      revision: null,
+      archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
+      savedAt: 200,
+      bodyWritten: true,
+      assets: [makeSavedAsset({ assetId: 'x', archiveName: '001.jpg', savedAt: 200 })],
+    },
+    {
+      postId: 'p1',
+      archiveDirectory: 'タイトル [p1]',
+      revision: 'r3',
+      archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
+      savedAt: 300,
+      bodyWritten: true,
+      assets: [makeSavedAsset({ assetId: 'z', archiveName: '003.webp', savedAt: 300 })],
+    },
+  ];
+  test.each([
+    [[older, unknownRevision, newest]],
+    [[older, newest, unknownRevision]],
+    [[unknownRevision, older, newest]],
+    [[unknownRevision, newest, older]],
+    [[newest, older, unknownRevision]],
+    [[newest, unknownRevision, older]],
+  ])('別々の保存から引き継いだ名前の番号が重なっても、どの到着順でも ZIP の対象を作れる (%#)。', (updates) => {
+    const history = updates.reduce<CreatorHistory | null>(
+      (current, saved) => mergeCreatorHistory(current, { creatorId: 'c1', at: saved.savedAt, saved: [saved] }),
+      null,
+    );
+    const plan = prepareHistoryPlan(utils, history);
+    expect(plan.history).toBe(history);
+
+    const downloadObject = new DownloadObject('c1', utils, plan.allocator);
+    const post = downloadObject.addPost('p1', 'タイトル');
+    for (const [assetId, extension] of [
+      ['x', 'jpg'],
+      ['y', 'png'],
+      ['z', 'webp'],
+      ['added', 'gif'],
+    ]) {
+      post.addFile({
+        key: { kind: 'image', assetId },
+        name: assetId,
+        extension,
+        url: `https://example.test/${assetId}`,
+      });
+    }
+    downloadObject.addPost('p2', '別の投稿');
+
+    const all = downloadObject.project(downloadObject.selectAll());
+    expect(all.posts[0].files.map((file) => file.encodedName)).toEqual(['001.jpg', '001.png', '003.webp', '002.gif']);
+    // 重なった投稿を選ばない保存も止めない (allocator は選ばなかった投稿の凍結名も読む)
+    const other = downloadObject.project({ ...downloadObject.selectAll(), postIds: new Set(['p2']) });
+    expect(other.posts.map((item) => item.postId)).toEqual(['p2']);
   });
 });
 
