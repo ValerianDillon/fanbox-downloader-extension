@@ -277,6 +277,29 @@ test('4 タブが書き続けて容量が足りなくなっても、診断ログ
     }
     const inUse = () => serviceWorker.evaluate(() => chrome.storage.local.getBytesInUse(null));
     await expect.poll(inUse, { timeout: 30_000 }).toBeGreaterThan(2_900_000);
+    const readMs = await writer.evaluate(async () => {
+      const catalog = Array.from({ length: 1500 }, (_, i) => ({
+        postId: String(i),
+        observedAt: 1,
+        updatedDatetime: null,
+        title: 'あ'.repeat(100),
+        publishedDatetime: null,
+        complete: true,
+        assets: [],
+      }));
+      await chrome.runtime.sendMessage({ type: 'historyApply', update: { creatorId: 'reader', at: 1, catalog } });
+      const times: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        const startedAt = performance.now();
+        const response = await chrome.runtime.sendMessage({ type: 'historyRead', creatorId: 'reader' });
+        if (response.history?.catalog.length !== 1500) throw new Error('履歴を読めない');
+        times.push(performance.now() - startedAt);
+        await new Promise((resolve) => setTimeout(resolve, 130));
+      }
+      return times.sort((a, b) => a - b);
+    });
+    test.info().annotations.push({ type: '履歴の読み出し (ms)', description: readMs.map(Math.round).join(', ') });
+    expect(readMs[9]).toBeLessThan(10_000);
 
     // Chrome は `<` を 6 文字で数える。診断ログと合わせると 10 MiB を超え、履歴だけなら収まる大きさにする
     const result = await writer.evaluate(async () => {
@@ -335,6 +358,41 @@ test('収集が失敗したら、書き出した記録から失敗した段階�
     expect(error?.frames).toContainEqual(['content.js', expect.any(Number), expect.any(Number)]);
     expect(events.find((event) => event.type === 'end')).toMatchObject({ run: 1, result: 'failed' });
     expect(text).not.toContain('secret');
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('収集の途中でタブを閉じても、書き終えた記録が残る (Issue #78)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'diagnostics-close');
+  const { context, page, overlay, serviceWorker } = session;
+  try {
+    page.on('dialog', (dialog) => void dialog.accept());
+    await openPanel(page);
+    await overlay.locator('#diagnostics-enabled').click();
+    await expect(overlay.locator('#diagnostics-enabled')).toBeChecked();
+    // 最初の送信 (5 秒後) より収集が長くかかる間隔にする
+    await overlay.locator('.setting-row input[type="number"]').nth(1).fill('2000');
+    await overlay.getByRole('button', { name: '投稿を収集' }).click();
+    const units = () =>
+      serviceWorker.evaluate(async () => {
+        const stored = await chrome.storage.local.get(null);
+        const keys = Object.keys(stored).filter((key) => key.startsWith('fbdlDiag:'));
+        return keys.map((key) => stored[key] as { events: { type: string; api?: string }[]; active: unknown[] });
+      });
+    await expect.poll(async () => (await units()).length, { timeout: 15_000 }).toBe(1);
+    const other = await context.newPage();
+    await page.close();
+    await other.waitForTimeout(500);
+
+    const [unit] = await units();
+    expect(unit.events.map((event) => event.api ?? event.type).slice(0, 3)).toEqual([
+      'start',
+      'history',
+      'plan.listCreator',
+    ]);
+    expect(unit.events.some((event) => event.type === 'end')).toBe(false);
+    expect(unit.active).toMatchObject([{ stage: 'collecting' }]);
   } finally {
     await closeSession(session);
   }
