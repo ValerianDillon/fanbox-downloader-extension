@@ -603,6 +603,11 @@ export class OverlayController {
     if (this.state === 'settings' && this.panelEl && !isSamePage(previous, pageType)) this.showPanel();
   }
 
+  /** 対象の無いページへ移った。収集を始めた後は、集めた結果や書きかけの ZIP を失わせないように続ける */
+  leavePage() {
+    if (this.state === 'settings') this.hidePanel();
+  }
+
   showPanel() {
     this.setState('settings');
     this.renderPanel();
