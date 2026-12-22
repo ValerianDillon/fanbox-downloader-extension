@@ -41,7 +41,9 @@ import {
   formatByteSize,
   hasSelectedContent,
   type PostDateField,
+  postPageUrl,
   type ReviewSelection,
+  selectOnlyPosts,
   toSelection,
 } from './review-model';
 import { assertAllowedTransitionForTest, publishTestState, resetTestState, SHADOW_ROOT_MODE } from './test-hooks';
@@ -1189,7 +1191,7 @@ export class OverlayController {
 
     const actions = document.createElement('div');
     actions.className = 'review-actions';
-    // 操作は 全選択 / 全解除 / 検索結果の選択 / 検索結果の解除 の 4 つに限る。
+    // 操作は 全選択 / 全解除 / 検索結果の選択 / 検索結果の解除 / 検索結果だけの選択 の 5 つに限る。
     // 反転は、現在の選択を確認しないまま大きく変えてしまいやすいため入れない。
     actions.appendChild(
       this.buildActionButton('全選択', () => {
@@ -1215,6 +1217,12 @@ export class OverlayController {
     });
     clearMatched.id = 'review-clear-matched';
     actions.appendChild(clearMatched);
+    const selectOnlyMatched = this.buildActionButton('検索結果だけを選択', () => {
+      selectOnlyPosts(ctx.selection, this.filteredReviewPosts(ctx));
+      this.onSelectionChanged();
+    });
+    selectOnlyMatched.id = 'review-select-only-matched';
+    actions.appendChild(selectOnlyMatched);
     section.appendChild(actions);
 
     const range = document.createElement('p');
@@ -1284,7 +1292,21 @@ export class OverlayController {
       label.appendChild(box);
       const title = document.createElement('span');
       title.className = 'review-post-title';
-      title.textContent = post.name;
+      const url = postPageUrl(ctx.creatorId, post.postId);
+      if (url === null) {
+        title.textContent = post.name;
+      } else {
+        // label の中のリンクは、クリックしても label の動作 (チェックの切り替え) を起こさない (HTML 仕様の
+        // interactive content の扱い)。そのため stopPropagation や label の外への移動は要らない。
+        // span で包むのは、行の余白まで広がる要素をリンクにすると、余白のクリックでも投稿が開くためである
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        // 題名が空だとリンクの幅が 0 になり、押せない
+        link.textContent = post.name || '(無題)';
+        title.appendChild(link);
+      }
       label.appendChild(title);
       const meta = document.createElement('span');
       meta.className = 'review-post-meta';
@@ -1320,7 +1342,7 @@ export class OverlayController {
     if (range) range.textContent = describeRenderedRange(matched.length, matched.length);
 
     const hasQuery = ctx.query.trim() !== '' || ctx.dateFrom !== '' || ctx.dateTo !== '';
-    for (const id of ['review-select-matched', 'review-clear-matched']) {
+    for (const id of ['review-select-matched', 'review-clear-matched', 'review-select-only-matched']) {
       const button = this.shadowRoot.getElementById(id) as HTMLButtonElement | null;
       // 検索語が無いときは「検索結果」が全件と同義になり、全選択 / 全解除と区別が付かない
       if (button) button.disabled = !hasQuery;

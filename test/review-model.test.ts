@@ -12,7 +12,9 @@ import {
   formatByteSize,
   hasSelectedContent,
   listExtensionOptions,
+  postPageUrl,
   type ReviewSelection,
+  selectOnlyPosts,
   toSelection,
 } from '../src/content/review-model';
 
@@ -254,5 +256,40 @@ describe('表示文言', () => {
       }),
     ).toBe('投稿 3 件、本文 2 件、添付 5 件、カバー 2 件');
     expect(describeRenderedRange(37, 37)).toBe('37 / 37 件を表示');
+  });
+});
+
+describe('検索結果だけの選択', () => {
+  test('一致しない投稿を選択から外し、本文、カバー、拡張子の選択は変えない', () => {
+    const posts = [postSummary('p1', { files: [bodyAsset('a', '.png')] }), postSummary('p2'), postSummary('p3')];
+    const selection = createInitialSelection(posts, new Set(['p3']));
+    selection.includeBody = false;
+    selection.includeCover = false;
+
+    selectOnlyPosts(selection, [posts[1], posts[2]]);
+
+    expect(selection).toEqual({
+      postIds: new Set(['p2', 'p3']),
+      extensions: new Set(['.png']),
+      includeCover: false,
+      includeBody: false,
+    });
+  });
+});
+
+describe('投稿ページの URL', () => {
+  test('creatorId と postId から組み立てる', () => {
+    expect(postPageUrl('creator-1', '12345')).toBe('https://www.fanbox.cc/@creator-1/posts/12345');
+    expect(postPageUrl('creator_1', '12345')).toBe('https://www.fanbox.cc/@creator_1/posts/12345');
+  });
+
+  test.each([
+    ['creator-1', '..'],
+    ['creator-1', '1?x'],
+    ['creator-1', ''],
+    ['creator-1', '\ud800'],
+    ['a/b', '12345'],
+  ])('ID が FANBOX の形でなければ作らない (投稿情報ファイルの値で、別のページを指したり描画を止めたりしないため) (%#)', (creatorId, postId) => {
+    expect(postPageUrl(creatorId, postId)).toBeNull();
   });
 });
