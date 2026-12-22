@@ -181,7 +181,7 @@ type UrlEmbedBlock = { type: 'url_embed'; urlEmbedId: string };
 type UnknownBlock = { type: 'unknown'; originalType: string };
 type Block = ImageBlock | FileBlock | TextBlock | EmbedBlock | UrlEmbedBlock | UnknownBlock;
 
-/** blocks の *Id は該当マップの並べ替えに使う。描画は並べ替えた結果を block の位置で消費する */
+/** blocks の *Id は該当マップの項目を指す。マップに無い ID もありうる */
 type ArticleBody = {
   imageMap: Record<string, ImageInfo>;
   fileMap: Record<string, FileInfo>;
@@ -416,9 +416,9 @@ function decodeEmbedValue(value: unknown): EmbedValue | undefined {
 /**
  * article の block を decode する。
  *
- * 既知 type の *Id は文字列を必須にする。描画は「block の並びで数えた位置」で該当マップの
- * 並べ替え結果を消費するため、1 つでも id が読めないと以降の block が別の要素を描画してしまう
- * (欠落ではなく取り違えになる)。'p' / 'header' の text も escapeHtml に直接渡るので必須。
+ * 既知 type の *Id は文字列を必須にする。文字列でなければ応答の形式が変わったとみなす。
+ * マップに無い ID はここでは調べず、描画のときに飛ばす。
+ * 'p' / 'header' の text も escapeHtml に直接渡るので必須。
  * 未知の type は sentinel へ畳み、元の type 名を残す。
  */
 function decodeBlock(value: unknown): Block | undefined {
@@ -856,43 +856,45 @@ export function addByPostInfo(downloadManage: DownloadManage, postInfo: PostInfo
       break;
     }
     case 'article': {
-      const images = convertImageMap(post.body.imageMap, post.body.blocks).map((it) =>
-        postObject.addFile(toImageAsset(it, postName)),
+      const { blocks, embedMap, urlEmbedMap } = post.body;
+      // ZIP にはマップの全エントリを入れ、描画する中身は block の ID で引く。並び順の位置で対応させると、
+      // マップに無い ID や重複した ID を指す block の後で、別のものを描画する。
+      // 引けない ID の block は、未知の block と同じく何も描画しない
+      const images = new Map(
+        convertImageMap(post.body.imageMap, blocks).map((it) => [
+          it.id,
+          postObject.addFile(toImageAsset(it, postName)),
+        ]),
       );
-      const files = convertFileMap(post.body.fileMap, post.body.blocks).map((it) =>
-        postObject.addFile(toFileAsset(it)),
+      const files = new Map(
+        convertFileMap(post.body.fileMap, blocks).map((it) => [it.id, postObject.addFile(toFileAsset(it))]),
       );
-      const embeds = convertEmbedMap(post.body.embedMap, post.body.blocks);
-      const urlEmbeds = convertUrlEmbedMap(post.body.urlEmbedMap, post.body.blocks);
-      let cntImg = 0,
-        cntFile = 0,
-        cntEmbed = 0,
-        cntUrlEmbed = 0;
       // 何も描画しない block は空の断片列を返す。区切り (<br>) は joinHtmlFragments が
       // 位置で入れるので、文字列連結時代に '' を返していたときと出力は変わらない
       const body = joinHtmlFragments(
-        post.body.blocks.map((it): HtmlFragment[] => {
+        blocks.map((it): HtmlFragment[] => {
           switch (it.type) {
             case 'p':
               return [`<span>${renderInlineLinks(it)}</span>`];
             case 'header':
               return [`<h2><span>${renderInlineLinks(it)}</span></h2>`];
             case 'file': {
-              if (cntFile >= files.length) return [];
-              return postObject.getAutoAssignedLinkTag(files[cntFile++]);
+              const file = files.get(it.fileId);
+              return file ? postObject.getAutoAssignedLinkTag(file) : [];
             }
             case 'image': {
-              if (cntImg >= images.length) return [];
-              return postObject.getImageLinkTag(images[cntImg++]);
+              const image = images.get(it.imageId);
+              return image ? postObject.getImageLinkTag(image) : [];
             }
             case 'embed': {
-              if (cntEmbed >= embeds.length) return [];
+              // decode したマップは prototype を持たないので、'constructor' のような ID でも余計なものは引かない
+              const embed: EmbedValue | undefined = embedMap[it.embedId];
               // 中身の型が分からないので JSON 文字列のまま出す (decode 時に文字列化済み)
-              return [`<span>${DownloadManage.utils.escapeHtml(embeds[cntEmbed++].rawJson)}</span>`];
+              return embed ? [`<span>${DownloadManage.utils.escapeHtml(embed.rawJson)}</span>`] : [];
             }
             case 'url_embed': {
-              if (cntUrlEmbed >= urlEmbeds.length) return [];
-              const urlEmbedInfo = urlEmbeds[cntUrlEmbed++];
+              const urlEmbedInfo: UrlEmbedInfo | undefined = urlEmbedMap[it.urlEmbedId];
+              if (!urlEmbedInfo) return [];
               switch (urlEmbedInfo.type) {
                 case 'default':
                   return postObject.getLinkTag(urlEmbedInfo.url, urlEmbedInfo.host);
@@ -996,26 +998,4 @@ function convertFileMap(fileMap: Record<string, FileInfo>, blocks: Block[]): Fil
   return Object.keys(fileMap)
     .sort((a, b) => fileKeyOrder(a) - fileKeyOrder(b))
     .map((it) => fileMap[it]);
-}
-
-function convertEmbedMap(embedMap: Record<string, EmbedValue>, blocks: Block[]): EmbedValue[] {
-  const embedOrder = blocks.filter((it): it is EmbedBlock => it.type === 'embed').map((it) => it.embedId);
-  const embedKeyOrder = (s: string) => {
-    const idx = embedOrder.indexOf(s);
-    return idx === -1 ? embedOrder.length : idx;
-  };
-  return Object.keys(embedMap)
-    .sort((a, b) => embedKeyOrder(a) - embedKeyOrder(b))
-    .map((it) => embedMap[it]);
-}
-
-function convertUrlEmbedMap(urlEmbedMap: Record<string, UrlEmbedInfo>, blocks: Block[]): UrlEmbedInfo[] {
-  const urlEmbedOrder = blocks.filter((it): it is UrlEmbedBlock => it.type === 'url_embed').map((it) => it.urlEmbedId);
-  const urlEmbedKeyOrder = (s: string) => {
-    const idx = urlEmbedOrder.indexOf(s);
-    return idx === -1 ? urlEmbedOrder.length : idx;
-  };
-  return Object.keys(urlEmbedMap)
-    .sort((a, b) => urlEmbedKeyOrder(a) - urlEmbedKeyOrder(b))
-    .map((it) => urlEmbedMap[it]);
 }

@@ -316,6 +316,10 @@
   overflow-wrap: anywhere;
 }
 
+.review-post-title a {
+  color: inherit;
+}
+
 .review-post-meta {
   flex: none;
   font-size: 12px;
