@@ -31,6 +31,7 @@ import {
 } from './history-plan';
 import { buildObservationUpdate, buildSaveUpdate } from './history-update';
 import css from './overlay.css' with { type: 'text' };
+import { PanelFrame } from './panel-frame';
 import {
   countContentAvailability,
   countSelection,
@@ -514,7 +515,7 @@ export class OverlayController {
   private beforeUnload: ((e: BeforeUnloadEvent) => void) | null = null;
   private shadowRoot: ShadowRoot;
   private panelEl: HTMLElement | null = null;
-  private backdropEl: HTMLElement | null = null;
+  private readonly frame: PanelFrame;
   private pageType: PageType = null;
   /** 診断ログの操作の番号。遅れて届いた応答で、新しい表示を戻さない */
   private diagnosticsRequest = 0;
@@ -528,6 +529,7 @@ export class OverlayController {
     const style = document.createElement('style');
     style.textContent = css;
     this.shadowRoot.appendChild(style);
+    this.frame = new PanelFrame(this.shadowRoot);
   }
 
   getState(): OverlayState {
@@ -641,11 +643,8 @@ export class OverlayController {
     this.downloadAbort = null;
     this.discardReview();
     this.releaseUnloadGuard();
-    if (this.backdropEl) {
-      this.backdropEl.remove();
-      this.backdropEl = null;
-      this.panelEl = null;
-    }
+    this.frame.close();
+    this.panelEl = null;
     this.setState('settings');
   }
 
@@ -664,28 +663,16 @@ export class OverlayController {
 
   private renderPanel() {
     this.hidePanel();
-    const backdrop = document.createElement('div');
-    backdrop.className = 'overlay-backdrop';
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop && this.state === 'settings') {
-        this.hidePanel();
-      }
+    this.panelEl = this.frame.open(() => {
+      if (this.state === 'settings') this.hidePanel();
     });
-
-    const panel = document.createElement('div');
-    panel.className = 'overlay-panel';
-    backdrop.appendChild(panel);
-    this.shadowRoot.appendChild(backdrop);
-    this.backdropEl = backdrop;
-    this.panelEl = panel;
     this.renderSettings();
   }
 
   private renderSettings() {
     if (!this.panelEl || !this.pageType) return;
     const isCreator = this.pageType.type === 'creator';
-    this.panelEl.className = 'overlay-panel';
-    this.panelEl.innerHTML = '';
+    this.frame.showScreen('other');
 
     const h2 = document.createElement('h2');
     h2.textContent = 'FANBOX Downloader';
@@ -1052,8 +1039,7 @@ export class OverlayController {
 
   private renderCollecting() {
     if (!this.panelEl) return;
-    this.panelEl.className = 'overlay-panel';
-    this.panelEl.innerHTML = '';
+    this.frame.showScreen('other');
 
     const h2 = document.createElement('h2');
     h2.textContent = '投稿情報を収集中...';
@@ -1088,8 +1074,7 @@ export class OverlayController {
   private renderReview() {
     const ctx = this.review;
     if (!this.panelEl || !ctx) return;
-    this.panelEl.className = 'overlay-panel overlay-panel-wide';
-    this.panelEl.innerHTML = '';
+    this.frame.showScreen('review');
 
     const h2 = document.createElement('h2');
     h2.textContent = 'ダウンロード対象を選択';
@@ -1264,7 +1249,7 @@ export class OverlayController {
   /** 投稿の検索・一括操作・一覧を組み立てる */
   private buildPostSection(ctx: ReviewContext): HTMLElement {
     const section = document.createElement('section');
-    section.className = 'review-section';
+    section.className = 'review-section review-post-section';
 
     const heading = document.createElement('h3');
     heading.textContent = '投稿';
@@ -1623,8 +1608,7 @@ export class OverlayController {
 
   private renderDownloading() {
     if (!this.panelEl) return;
-    this.panelEl.className = 'overlay-panel';
-    this.panelEl.innerHTML = '';
+    this.frame.showScreen('other');
 
     const h2 = document.createElement('h2');
     h2.textContent = 'ダウンロード中...';
@@ -1673,8 +1657,7 @@ export class OverlayController {
 
   private renderComplete(message: string) {
     if (!this.panelEl) return;
-    this.panelEl.className = 'overlay-panel';
-    this.panelEl.innerHTML = '';
+    this.frame.showScreen('other');
 
     const h2 = document.createElement('h2');
     h2.textContent = '完了';
