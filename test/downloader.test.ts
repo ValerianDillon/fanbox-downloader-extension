@@ -7,8 +7,6 @@ import {
   createMediaCooldown,
   discardEmptySaveFile,
   downloadAsZip,
-  EMPTY_FILE_LEFT_MESSAGE,
-  EMPTY_FILE_REMOVED_MESSAGE,
   fetchWithRetry,
   formatDownloadLog,
   preflightDownload,
@@ -1022,6 +1020,7 @@ describe('保存できなかったときの保存先', () => {
     return { handle: handle as unknown as FileSystemFileHandle, state };
   }
 
+  const REMOVED_MESSAGE = '失敗の理由\nZIP は保存できていません。保存先に残った空のファイルは削除しました。';
   const url = 'https://downloads.fanbox.cc/f';
   const json = withManifest({
     id: 'u',
@@ -1064,7 +1063,7 @@ describe('保存できなかったときの保存先', () => {
     const error = await save(handle).catch((e: unknown) => e as Error);
 
     expect(state.exists).toBe(false);
-    expect((error as Error).message).toBe(`失敗の理由\n${EMPTY_FILE_REMOVED_MESSAGE}`);
+    expect((error as Error).message).toBe(REMOVED_MESSAGE);
   });
 
   test('中断した後で保存に失敗しても、空のファイルを消す', async () => {
@@ -1072,8 +1071,10 @@ describe('保存できなかったときの保存先', () => {
     const controller = new AbortController();
     controller.abort();
 
-    await expect(save(handle, controller.signal)).rejects.toThrow(EMPTY_FILE_REMOVED_MESSAGE);
+    const error = await save(handle, controller.signal).catch((e: unknown) => e as Error);
+
     expect(state.exists).toBe(false);
+    expect((error as Error).message).toBe(REMOVED_MESSAGE);
   });
 
   test('中断しても ZIP を閉じられたら、途中までの ZIP を残す', async () => {
@@ -1100,7 +1101,9 @@ describe('保存できなかったときの保存先', () => {
     const error = await save(handle).catch((e: unknown) => e as Error);
 
     expect(state.exists).toBe(true);
-    expect((error as Error).message).toBe(`失敗の理由\n${EMPTY_FILE_LEFT_MESSAGE}`);
+    expect((error as Error).message).toBe(
+      '失敗の理由\nZIP は保存できていません。保存先に空のファイルが残っていることがあります。不要であれば削除してください。',
+    );
   });
 
   test('中身が反映された後の失敗では、ファイルを消さず元の例外をそのまま投げる', async () => {
