@@ -85,14 +85,16 @@ export class PanelFrame {
       handle.addEventListener('pointerdown', (e) => this.startDrag(e, edge));
       frame.appendChild(handle);
     }
-    let pressedOnHeading = false;
+    // 続けて見出しを押した回数。つまみと見出しを続けて押しても、外枠には dblclick が届く
+    let headingPresses = 0;
     frame.addEventListener('pointerdown', (e) => {
-      pressedOnHeading = e.target instanceof Element && e.target.closest('h2') !== null;
-      if (pressedOnHeading) this.startDrag(e, null);
+      const onHeading = e.target instanceof Element && e.target.closest('h2') !== null;
+      headingPresses = onHeading ? headingPresses + 1 : 0;
+      if (onHeading) this.startDrag(e, null);
     });
     // 押した時点で外枠が pointer capture を持つので、dblclick の target は見出しにならない
     frame.addEventListener('dblclick', () => {
-      if (pressedOnHeading) this.reset();
+      if (headingPresses >= 2) this.reset();
     });
     frame.addEventListener('pointermove', (e) => this.moveDrag(e));
     // pointerup でも pointercancel でも、capture が外れるときに届く

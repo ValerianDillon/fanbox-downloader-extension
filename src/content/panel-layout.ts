@@ -57,20 +57,23 @@ export function fitPosition(
   };
 }
 
-/** 縁か角を dx, dy だけ動かした後の外枠。反対側の縁は動かさない */
+/**
+ * 縁か角を dx, dy だけ動かした後の外枠。反対側の縁は動かさない。
+ * 動かしていない向きは、下限より小さくても変えない。中身に合わせた低いパネルの角を横に動かしたときに、高さを変えないためである
+ */
 export function resizeRect(start: Rect, edge: ResizeEdge, dx: number, dy: number, viewport: Viewport): Rect {
   const right = start.left + start.width;
   const bottom = start.top + start.height;
   const minWidth = Math.min(MIN_PANEL_WIDTH, viewport.width);
   const minHeight = Math.min(MIN_PANEL_HEIGHT, viewport.height);
   let { left, top, width, height } = start;
-  if (edge.includes('e')) width = clamp(start.width + dx, minWidth, viewport.width - start.left);
-  if (edge.includes('s')) height = clamp(start.height + dy, minHeight, viewport.height - start.top);
-  if (edge.includes('w')) {
+  if (dx !== 0 && edge.includes('e')) width = clamp(start.width + dx, minWidth, viewport.width - start.left);
+  if (dy !== 0 && edge.includes('s')) height = clamp(start.height + dy, minHeight, viewport.height - start.top);
+  if (dx !== 0 && edge.includes('w')) {
     left = clamp(start.left + dx, 0, right - minWidth);
     width = right - left;
   }
-  if (edge.includes('n')) {
+  if (dy !== 0 && edge.includes('n')) {
     top = clamp(start.top + dy, 0, bottom - minHeight);
     height = bottom - top;
   }

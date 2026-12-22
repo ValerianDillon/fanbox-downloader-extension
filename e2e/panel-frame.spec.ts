@@ -99,7 +99,11 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     });
     await drag(page, [600, 849], [600, 749]);
     expectBox(await boxOf(list), { height: 322 });
-    await drag(page, [600, 749], [600, 849]);
+    await page.setViewportSize({ width: 1200, height: 1200 });
+    await drag(page, [600, 749], [600, 1149]);
+    expect((await boxOf(list)).height).toBeGreaterThan(500);
+    await drag(page, [600, 1149], [600, 849]);
+    await page.setViewportSize({ width: 1200, height: 900 });
 
     // 窓を狭めると収まる大きさで表示し、広げると元に戻る
     await page.setViewportSize({ width: 500, height: 400 });
@@ -201,7 +205,7 @@ test('設定画面の背景をクリックすると閉じる', async () => {
 
 test('表示領域に収めるための補正は覚えず、ほかのタブの変更も消さない (Issue #77)', async () => {
   const session = await launchAndStartCollecting(JSON_RESPONSES, 'panel-fit');
-  const { context, page, overlay } = session;
+  const { context, page, overlay, serviceWorker } = session;
   const frame = overlay.locator('.overlay-frame');
   try {
     page.on('dialog', (dialog) => void dialog.accept());
@@ -243,7 +247,27 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await page.setViewportSize({ width: 1200, height: 500 });
     await expect.poll(async () => (await boxOf(frame)).y).toBeLessThan(150);
     expect((await boxOf(frame)).y).toBeGreaterThanOrEqual(0);
+    const savedTop = () =>
+      serviceWorker.evaluate(async () => {
+        const { fbdlPanelLayout } = await chrome.storage.local.get('fbdlPanelLayout');
+        return (fbdlPanelLayout as { position: { top: number } }).position.top;
+      });
+    await expect.poll(savedTop).toBe(200);
     await page.mouse.up();
+
+    // 上の縁と見出しを続けて押しても、ダブルクリックとして扱わない
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
+    for (const [y, clickCount] of [
+      [201, 1],
+      [206, 2],
+    ]) {
+      await page.mouse.move(172, y);
+      await page.mouse.down({ clickCount });
+      await page.mouse.up({ clickCount });
+    }
+    await page.waitForTimeout(100);
+    expectBox(await boxOf(frame), { x: 132, y: 200, width: 438 });
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
 
