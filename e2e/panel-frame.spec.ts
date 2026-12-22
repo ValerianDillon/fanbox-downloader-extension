@@ -85,7 +85,12 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     expectBox(await boxOf(frame), reviewBox);
     const listAfter = await boxOf(list);
     expect(listAfter.height).toBeGreaterThan(listBefore.height + 50);
-    expect(await list.evaluate((el) => getComputedStyle(el).maxHeight)).toBe('none');
+    // 大きさを決めていないときの上限 (320px) を超えて広がる
+    await page.setViewportSize({ width: 1200, height: 1200 });
+    await drag(page, [600, 849], [600, 1149]);
+    expect((await boxOf(list)).height).toBeGreaterThan(330);
+    await drag(page, [600, 1149], [600, 849]);
+    await page.setViewportSize({ width: 1200, height: 900 });
 
     // 窓を狭めると収まる大きさで表示し、広げると元に戻る
     await page.setViewportSize({ width: 500, height: 400 });
@@ -102,6 +107,7 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     page.on('dialog', (dialog) => void dialog.accept());
     await openPanel(page);
     await expect(heading).toHaveText('FANBOX Downloader');
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(0);
     const settings = await boxOf(frame);
     expectBox(settings, { x: 0, y: 0, width: 468 });
 
@@ -141,7 +147,10 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     expectBox(await boxOf(frame), switched);
     await page.mouse.up();
 
-    if (process.env.FBDL_E2E_SHOT) await page.screenshot({ path: `${process.env.FBDL_E2E_SHOT}/review.png` });
+    // 切り替わるまでに動かした位置を覚えている
+    await openPanel(page);
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(reset.x - 10);
+    expectBox(await boxOf(frame), { y: reset.y - 10, width: 468 });
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
   } finally {
@@ -156,9 +165,78 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     page.on('dialog', (dialog) => void dialog.accept());
     await openPanel(page);
     await expect(overlay.locator('h2')).toBeVisible();
-    if (process.env.FBDL_E2E_SHOT) await page.screenshot({ path: `${process.env.FBDL_E2E_SHOT}/settings.png` });
+    // 背景で押しても、パネルの中で離せば閉じない
+    const box = await boxOf(overlay.locator('.overlay-frame'));
+    await drag(page, [5, 5], [box.x + 100, box.y + box.height - 10]);
+    await expect(overlay.locator('h2')).toBeVisible();
     await page.mouse.click(5, 5);
     await expect(overlay.locator('.overlay-backdrop')).toHaveCount(0);
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('表示領域に収めるための補正は覚えず、ほかのタブの変更も消さない (Issue #77)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'panel-fit');
+  const { context, page, overlay } = session;
+  const frame = overlay.locator('.overlay-frame');
+  try {
+    page.on('dialog', (dialog) => void dialog.accept());
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPanel(page);
+    const initial = await boxOf(frame);
+    await drag(page, [initial.x + 40, initial.y + 30], [540, 130]);
+    expectBox(await boxOf(frame), { x: 500, y: 100, width: 468 });
+
+    // 狭い窓で右端だけを動かすと、縦の位置は覚え直さない。離したときにパネルは動かない
+    await page.setViewportSize({ width: 600, height: 450 });
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(132);
+    expect((await boxOf(frame)).y).toBeLessThan(90);
+    await drag(page, [599, 200], [569, 230]);
+    expectBox(await boxOf(frame), { x: 132, width: 438 });
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBe(100);
+    expectBox(await boxOf(frame), { x: 132, width: 438 });
+
+    // 右端を縦に動かしただけなら、狭い窓で縮めて表示している幅は覚え直さない
+    await page.setViewportSize({ width: 400, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).width).toBe(400);
+    await drag(page, [399, 300], [399, 330]);
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).width).toBe(438);
+    expectBox(await boxOf(frame), { x: 132, y: 100 });
+
+    // ドラッグ中に窓が狭くなっても、見出しは表示領域に残る
+    await page.mouse.move(172, 130);
+    await page.mouse.down();
+    await page.mouse.move(172, 230);
+    expectBox(await boxOf(frame), { x: 132, y: 200 });
+    await page.setViewportSize({ width: 1200, height: 500 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBeLessThan(150);
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
+
+    // 開いたままの別のタブで大きさを変えた後に、このタブで位置だけを変える
+    const other = await context.newPage();
+    other.on('dialog', (dialog) => void dialog.accept());
+    await other.setViewportSize({ width: 1200, height: 900 });
+    await openPanel(other);
+    const otherFrame = other.locator('#fanbox-downloader-ext-overlay .overlay-frame');
+    await expect.poll(async () => (await boxOf(otherFrame)).x).toBe(132);
+    await drag(other, [569, 400], [669, 400]);
+    expectBox(await boxOf(otherFrame), { x: 132, width: 538 });
+    await page.bringToFront();
+    await expect.poll(async () => (await boxOf(frame)).width).toBe(538);
+    await drag(page, [172, 230], [340, 30]);
+    expectBox(await boxOf(frame), { x: 300, y: 0, width: 538 });
+    await expect.poll(async () => (await boxOf(otherFrame)).x).toBe(300);
+    expectBox(await boxOf(otherFrame), { width: 538 });
+
+    // 窓の上端に付いたパネルも、上の縁で高さを変えられる
+    const atTop = await boxOf(frame);
+    await drag(page, [500, 1], [500, 51]);
+    expectBox(await boxOf(frame), { x: 300, y: 50, width: 538, height: atTop.height - 50 });
   } finally {
     await closeSession(session);
   }

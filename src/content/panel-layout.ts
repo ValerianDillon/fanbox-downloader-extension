@@ -97,15 +97,26 @@ function storageArea(): chrome.storage.StorageArea | undefined {
   return typeof chrome !== 'undefined' ? chrome.storage?.local : undefined;
 }
 
-/** 読めなければ null。見た目の設定なので、失敗しても利用者には知らせない */
-export async function loadPanelLayout(): Promise<PanelLayout | null> {
-  try {
-    const stored = await storageArea()?.get(PANEL_LAYOUT_STORAGE_KEY);
-    return stored ? decodePanelLayout(stored[PANEL_LAYOUT_STORAGE_KEY]) : null;
-  } catch (e) {
-    console.warn('パネルの位置と大きさを読み出せませんでした:', e);
-    return null;
-  }
+/**
+ * 覚えている値を読み、以後の変更 (このタブとほかのタブ) も受け取る。
+ * 見た目の設定なので、読めなくても利用者には知らせない。
+ */
+export function watchPanelLayout(onLayout: (layout: PanelLayout) => void): void {
+  const area = storageArea();
+  if (!area) return;
+  let changed = false;
+  chrome.storage.onChanged?.addListener((changes, areaName) => {
+    if (areaName !== 'local' || !(PANEL_LAYOUT_STORAGE_KEY in changes)) return;
+    changed = true;
+    onLayout(decodePanelLayout(changes[PANEL_LAYOUT_STORAGE_KEY].newValue));
+  });
+  area.get(PANEL_LAYOUT_STORAGE_KEY).then(
+    (stored) => {
+      // 読み出しの途中で変わっていたら、読んだ値のほうが古い
+      if (!changed) onLayout(decodePanelLayout(stored[PANEL_LAYOUT_STORAGE_KEY]));
+    },
+    (e) => console.warn('パネルの位置と大きさを読み出せませんでした:', e),
+  );
 }
 
 export async function savePanelLayout(layout: PanelLayout): Promise<void> {

@@ -2,7 +2,6 @@ import {
   DEFAULT_PANEL_LAYOUT,
   fitPosition,
   fitSize,
-  loadPanelLayout,
   type PanelKind,
   type PanelLayout,
   type PanelSize,
@@ -12,6 +11,7 @@ import {
   resizeRect,
   savePanelLayout,
   type Viewport,
+  watchPanelLayout,
 } from './panel-layout';
 
 type Drag = {
@@ -33,8 +33,6 @@ type Drag = {
  */
 export class PanelFrame {
   private layout: PanelLayout = DEFAULT_PANEL_LAYOUT;
-  /** 利用者の操作で layout が変わった回数。読み出しの途中で操作されたら、読んだ古い値で上書きしない */
-  private changes = 0;
   private kind: PanelKind = 'other';
   private drag: Drag | null = null;
   private backdrop: HTMLElement | null = null;
@@ -43,8 +41,12 @@ export class PanelFrame {
   private observer: ResizeObserver | null = null;
 
   constructor(private readonly root: ShadowRoot) {
-    // 開いた後に読み終えるとパネルが動いて見えるので、開く前から読んでおく
-    void this.reload();
+    // 開いた後に読み終えるとパネルが動いて見えるので、開く前から読んでおく。
+    // ほかのタブの変更も取り込み続ける。古い値を持ったまま一部だけを変えて書くと、その変更を消してしまう
+    watchPanelLayout((layout) => {
+      this.layout = layout;
+      this.apply();
+    });
   }
 
   /**
@@ -56,11 +58,14 @@ export class PanelFrame {
     this.close();
     const backdrop = document.createElement('div');
     backdrop.className = 'overlay-backdrop';
-    // パネルの中で押して背景の上で離すと、click は共通の祖先である背景に届く (文字の選択など)。
-    // 背景で押し始めたものだけを、背景のクリックとして扱う
+    // パネルと背景にまたがる操作 (文字の選択など) では、click は共通の祖先である背景に届く。
+    // 背景で押して背景で離したものだけを、背景のクリックとして扱う
     let pressedOnBackdrop = false;
     backdrop.addEventListener('pointerdown', (e) => {
       pressedOnBackdrop = e.target === backdrop;
+    });
+    backdrop.addEventListener('pointerup', (e) => {
+      if (e.target !== backdrop) pressedOnBackdrop = false;
     });
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop && pressedOnBackdrop) onBackdropClick();
@@ -101,8 +106,6 @@ export class PanelFrame {
     this.observer = new ResizeObserver(() => this.apply());
     this.observer.observe(backdrop);
     this.observer.observe(frame);
-    // ほかのタブで変えた位置と大きさを取り込む
-    void this.reload();
     return panel;
   }
 
@@ -124,14 +127,6 @@ export class PanelFrame {
     this.backdrop = null;
     this.frame = null;
     this.panel = null;
-  }
-
-  private async reload(): Promise<void> {
-    const changes = this.changes;
-    const layout = await loadPanelLayout();
-    if (layout === null || this.changes !== changes || this.drag) return;
-    this.layout = layout;
-    this.apply();
   }
 
   private viewport(): Viewport {
@@ -165,16 +160,32 @@ export class PanelFrame {
     drag.rect = edge
       ? resizeRect(start, edge, dx, dy, viewport)
       : { ...start, ...fitPosition({ left: start.left + dx, top: start.top + dy }, start, viewport) };
-    this.place(drag.rect, fitSize(this.sizeAfter(drag), viewport));
+    this.apply();
   }
 
-  /** ドラッグした向きの大きさだけを変える。横だけ変えたパネルの高さは、中身に合わせたままにする */
-  private sizeAfter({ edge, rect }: Drag): PanelSize {
-    const size = this.layout.sizes[this.kind];
-    if (!edge || !rect) return size;
+  /**
+   * ドラッグで動いた向きの値だけを、覚えている値に反映する。
+   * 動いていない向きは、中身に合わせた高さや、表示領域に収めるために補正した値でありうる。
+   * 大きさだけが動いた向きでは、位置も見えているとおりに覚える。補正する前の位置を残すと、離したときにパネルが動く
+   */
+  private layoutAfter({ start, rect }: Drag): PanelLayout {
+    const { position, sizes } = this.layout;
+    if (!rect) return this.layout;
+    const size = sizes[this.kind];
+    const movedX = rect.left !== start.left || rect.width !== start.width;
+    const movedY = rect.top !== start.top || rect.height !== start.height;
     return {
-      width: /[ew]/.test(edge) ? rect.width : size.width,
-      height: /[ns]/.test(edge) ? rect.height : size.height,
+      position: {
+        left: position && !movedX ? position.left : rect.left,
+        top: position && !movedY ? position.top : rect.top,
+      },
+      sizes: {
+        ...sizes,
+        [this.kind]: {
+          width: rect.width === start.width ? size.width : rect.width,
+          height: rect.height === start.height ? size.height : rect.height,
+        },
+      },
     };
   }
 
@@ -183,25 +194,24 @@ export class PanelFrame {
     if (!drag) return;
     this.drag = null;
     if (this.frame?.hasPointerCapture(drag.pointerId)) this.frame.releasePointerCapture(drag.pointerId);
-    if (!drag.rect) return;
-    this.change({ left: drag.rect.left, top: drag.rect.top }, this.sizeAfter(drag));
+    if (drag.rect) this.change(this.layoutAfter(drag));
   }
 
   private reset(): void {
-    this.change(null, { width: null, height: null });
+    this.change({ position: null, sizes: { ...this.layout.sizes, [this.kind]: { width: null, height: null } } });
   }
 
-  private change(position: PanelLayout['position'], size: PanelSize): void {
-    this.changes++;
-    this.layout = { position, sizes: { ...this.layout.sizes, [this.kind]: size } };
+  private change(layout: PanelLayout): void {
+    this.layout = layout;
     this.apply();
-    void savePanelLayout(this.layout);
+    void savePanelLayout(layout);
   }
 
-  /** 覚えている位置と大きさを、今の表示領域に収めて表示する */
+  /** 覚えている位置と大きさを、今の表示領域に収めて表示する。ドラッグ中はポインターの位置に合わせる */
   private apply(): void {
-    if (!this.frame || this.drag?.rect) return;
-    this.place(this.layout.position, fitSize(this.layout.sizes[this.kind], this.viewport()));
+    const rect = this.drag?.rect;
+    const { position, sizes } = this.drag ? this.layoutAfter(this.drag) : this.layout;
+    this.place(rect ?? position, fitSize(sizes[this.kind], this.viewport()));
   }
 
   private place(position: PanelLayout['position'], size: PanelSize): void {

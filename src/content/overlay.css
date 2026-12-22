@@ -51,8 +51,10 @@
   max-height: none;
 }
 
+/* 見出し (z-index: 1) より前に置く。窓の上端に付いたパネルでは、内側に入る 4px でしか上の縁をつかめない */
 .overlay-resize {
   position: absolute;
+  z-index: 2;
   touch-action: none;
 }
 
