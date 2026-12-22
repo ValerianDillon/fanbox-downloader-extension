@@ -18,7 +18,7 @@
   border-radius: 12px;
   padding: 24px;
   width: 420px;
-  max-height: 80vh;
+  max-height: min(80vh, calc(100vh - 48px));
   overflow-y: auto;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
   color: #333;
@@ -26,11 +26,112 @@
   line-height: 1.6;
 }
 
+/* パネルの外枠。移動とサイズ変更はこの要素の位置と大きさで行う */
+.overlay-frame {
+  position: relative;
+  width: max-content;
+  max-width: 100%;
+}
+
+.overlay-frame.is-placed {
+  position: absolute;
+}
+
+/* 48px はパネルの左右と上下の padding */
+.overlay-frame > .overlay-panel {
+  max-width: calc(100% - 48px);
+}
+
+.overlay-frame.has-width > .overlay-panel {
+  width: calc(100% - 48px);
+}
+
+.overlay-frame.has-height > .overlay-panel {
+  height: calc(100% - 48px);
+  max-height: none;
+}
+
+.overlay-resize {
+  position: absolute;
+  touch-action: none;
+}
+
+.overlay-resize-n,
+.overlay-resize-s {
+  left: 0;
+  right: 0;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.overlay-resize-e,
+.overlay-resize-w {
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.overlay-resize-nw,
+.overlay-resize-ne,
+.overlay-resize-sw,
+.overlay-resize-se {
+  width: 16px;
+  height: 16px;
+}
+
+.overlay-resize-nw,
+.overlay-resize-se {
+  cursor: nwse-resize;
+}
+
+.overlay-resize-ne,
+.overlay-resize-sw {
+  cursor: nesw-resize;
+}
+
+/* 内側に入れるのは 4px まで。右の縁を広く取ると、パネルのスクロールバーをつかめなくなる */
+.overlay-resize-n,
+.overlay-resize-nw,
+.overlay-resize-ne {
+  top: -6px;
+}
+
+.overlay-resize-s,
+.overlay-resize-sw,
+.overlay-resize-se {
+  bottom: -6px;
+}
+
+.overlay-resize-w,
+.overlay-resize-nw,
+.overlay-resize-sw {
+  left: -6px;
+}
+
+.overlay-resize-e,
+.overlay-resize-ne,
+.overlay-resize-se {
+  right: -6px;
+}
+
+/*
+ * 中身をスクロールしても、パネルを動かすための見出しを残す。
+ * sticky の基準はパネルの padding の内側なので、-36px で、見出しの上の余白 24px のうち 12px だけを残して止まる
+ */
 .overlay-panel h2 {
-  margin: 0 0 16px;
+  position: sticky;
+  top: -36px;
+  z-index: 1;
+  margin: -24px -24px 14px;
+  padding: 24px 24px 2px;
+  background: #fff;
   font-size: 18px;
   font-weight: 600;
   color: #1a1a1a;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
 }
 
 .overlay-panel label {
@@ -285,6 +386,28 @@
   border: 1px solid #e0e0e0;
   border-radius: 4px;
   list-style: none;
+}
+
+/* 高さを決めたパネルでは、余った高さを投稿の一覧に渡す */
+.overlay-frame.has-height > .overlay-panel-wide {
+  display: flex;
+  flex-direction: column;
+}
+
+.overlay-frame.has-height > .overlay-panel-wide > * {
+  flex-shrink: 0;
+}
+
+.overlay-frame.has-height .review-post-section {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.overlay-frame.has-height .review-post-list {
+  flex: 1 1 0;
+  min-height: 160px;
+  max-height: none;
 }
 
 .review-post-list li {
