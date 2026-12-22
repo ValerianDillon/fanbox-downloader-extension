@@ -36,12 +36,12 @@ export type PageType =
 
 export function detectPage(url: string): PageType {
   // www.fanbox.cc/@creator/posts/123
-  const wwwPostMatch = url.match(/fanbox\.cc\/@([^/?#]+)\/posts\/(\d+)/);
+  const wwwPostMatch = url.match(/^https?:\/\/[^/?#]*fanbox\.cc\/@([^/?#]+)\/posts\/(\d+)/);
   if (wwwPostMatch) {
     return { type: 'post', creatorId: wwwPostMatch[1], postId: wwwPostMatch[2] };
   }
   // www.fanbox.cc/@creator
-  const wwwCreatorMatch = url.match(/fanbox\.cc\/@([^/?#]+)/);
+  const wwwCreatorMatch = url.match(/^https?:\/\/[^/?#]*fanbox\.cc\/@([^/?#]+)/);
   if (wwwCreatorMatch) {
     return { type: 'creator', creatorId: wwwCreatorMatch[1] };
   }
