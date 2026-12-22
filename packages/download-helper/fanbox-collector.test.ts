@@ -620,6 +620,103 @@ describe('addByPostInfo - article の並び順', () => {
   });
 });
 
+describe('addByPostInfo - article の block とマップの対応', () => {
+  const MAPS = {
+    imageMap: {
+      img1: { id: 'img1', originalUrl: 'https://media.example/img1', extension: 'jpg' },
+      img2: { id: 'img2', originalUrl: 'https://media.example/img2', extension: 'jpg' },
+    },
+    fileMap: {
+      f1: { id: 'f1', url: 'https://media.example/f1', name: 'file-one', extension: 'txt' },
+      f2: { id: 'f2', url: 'https://media.example/f2', name: 'file-two', extension: 'txt' },
+    },
+    embedMap: { e1: { note: 'embed-one' }, e2: { note: 'embed-two' } },
+    urlEmbedMap: {
+      u1: { id: 'u1', type: 'default', url: 'https://one.example', host: 'url-one' },
+      u2: { id: 'u2', type: 'default', url: 'https://two.example', host: 'url-two' },
+    },
+  };
+
+  /** 段落 `[0]`、`[1]`、… を block の間に挟み、block ごとに描画された HTML を取り出す */
+  function renderBlocks(blocks: Record<string, unknown>[]) {
+    const m = createManage();
+    addByPostInfo(
+      m,
+      candidate({
+        type: 'article',
+        body: articleBody({
+          ...MAPS,
+          blocks: [...blocks.flatMap((it, i) => [{ type: 'p', text: `[${i}]` }, it]), { type: 'p', text: '[end]' }],
+        }),
+      }),
+    );
+    const post = firstPost(m);
+    const html: string = post.htmlText;
+    const rendered = blocks.map((_, i) => {
+      const next = i === blocks.length - 1 ? '[end]' : `[${i + 1}]`;
+      return html.slice(html.indexOf(`[${i}]`), html.indexOf(next));
+    });
+    return { rendered, urls: post.files.map((f: { url: string }) => f.url) };
+  }
+
+  // 画像は投稿名と連番の名前になるので、ZIP に入れた順 (blocks の順) の番号で見分ける
+  const CASES = [
+    ['image', 'imageId', 'img1', 'img2', '_1.jpg', '_2.jpg'],
+    ['file', 'fileId', 'f1', 'f2', 'file-one', 'file-two'],
+    ['embed', 'embedId', 'e1', 'e2', 'embed-one', 'embed-two'],
+    ['url_embed', 'urlEmbedId', 'u1', 'u2', 'url-one', 'url-two'],
+  ] as const;
+
+  test.each(
+    CASES,
+  )('%s: 存在しない ID の block は何も描画せず、後の block は自分の ID のものを描画する', (type, key, first, second, firstText, secondText) => {
+    const { rendered } = renderBlocks([
+      { type, [key]: first },
+      { type, [key]: 'missing' },
+      { type, [key]: second },
+    ]);
+
+    expect(rendered[0]).toContain(firstText);
+    expect(rendered[1]).not.toContain(firstText);
+    expect(rendered[1]).not.toContain(secondText);
+    expect(rendered[2]).toContain(secondText);
+  });
+
+  test.each(
+    CASES,
+  )('%s: 同じ ID の block が並んでも、どちらもその ID のものを描画する', (type, key, first, second, firstText, secondText) => {
+    const { rendered } = renderBlocks([
+      { type, [key]: first },
+      { type, [key]: first },
+      { type, [key]: second },
+    ]);
+
+    expect(rendered[0]).toContain(firstText);
+    expect(rendered[1]).toContain(firstText);
+    expect(rendered[2]).toContain(secondText);
+  });
+
+  test.each(
+    CASES,
+  )('%s: Object.prototype の名前の ID を、マップの項目と取り違えない', (type, key, _first, _second, firstText) => {
+    const { rendered } = renderBlocks([{ type, [key]: 'constructor' }]);
+
+    expect(rendered[0]).not.toContain(firstText);
+    expect(rendered[0].replace(/<[^>]*>/g, '').trim()).toBe('[0]');
+  });
+
+  test('block が指さない画像も ZIP には入れる', () => {
+    const { urls } = renderBlocks([{ type: 'image', imageId: 'missing' }]);
+
+    expect(urls).toEqual([
+      'https://media.example/img1',
+      'https://media.example/img2',
+      'https://media.example/f1',
+      'https://media.example/f2',
+    ]);
+  });
+});
+
 describe('addByPostInfo - 付随メタデータ', () => {
   test('publishedDatetime が posts に含まれる', () => {
     const m = createManage();
