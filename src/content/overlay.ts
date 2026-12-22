@@ -1010,6 +1010,8 @@ export class OverlayController {
   private async importCollectionFile(file: File, button: HTMLButtonElement) {
     const pageCreatorId = this.pageType?.creatorId;
     if (pageCreatorId === undefined || this.state !== 'settings') return;
+    // 読み込みの間に設定画面を閉じるか、ページを移って開き直したら、結果を今の画面へ持ち込まない
+    const panel = this.panelEl;
     button.disabled = true;
     const errorEl = this.shadowRoot.getElementById('import-error');
     if (errorEl) errorEl.hidden = true;
@@ -1019,7 +1021,7 @@ export class OverlayController {
       const currentHistory = await acquireHistoryForCollect(this.deletingCreators.get(pageCreatorId), () =>
         readCreatorHistoryForCollect(pageCreatorId, undefined, run),
       );
-      if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
+      if (this.panelEl !== panel || this.state !== 'settings') return;
       const utils = new DownloadUtils();
       const plan = prepareHistoryPlan(utils, historyForCollect(currentHistory, pageCreatorId));
       const imported = restoreCollectionFile(value, utils, plan.allocator, plan.history);
@@ -1032,7 +1034,7 @@ export class OverlayController {
     } catch (error) {
       run.fail('read-file', error);
       run.end('failed');
-      if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
+      if (this.panelEl !== panel || this.state !== 'settings') return;
       if (errorEl) {
         errorEl.textContent = error instanceof Error ? error.message : String(error);
         errorEl.hidden = false;

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, type Page, test } from '@playwright/test';
 import {
   CREATOR_ID,
@@ -99,23 +100,33 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     await page.goto(`https://www.fanbox.cc/@${CREATOR_ID}/posts/${POST_A_STUB.id}`);
     await fab.click();
 
-    // 収集のボタンを押した直後、履歴を読み終える前に移る
+    // 収集のボタンを押した直後、履歴を読み終える前に、別の投稿へ、続けて対象の無いページへ移る
     await page.evaluate((path) => {
       const root = document.getElementById('fanbox-downloader-ext-overlay')?.shadowRoot;
       const button = [...(root?.querySelectorAll('button') ?? [])].find((b) => b.textContent === '投稿を収集');
       if (!button) throw new Error('収集のボタンが無い');
       button.click();
       history.pushState(null, '', path);
+      history.pushState(null, '', '/');
     }, `/@${CREATOR_ID}/posts/${POST_B_STUB.id}`);
     await expect
       .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
       .toMatchObject({ overlayState: 'review', addedPostCount: '1' });
     await expect(list).toContainText(`#${POST_A_STUB.id}`);
 
-    // 対象の無いページへ移っても、選択画面は残る
+    await expect(fab).toHaveCount(0);
+
+    // 選択画面を開いている間に移っても残る
+    await move(page, 'pushState', `/@${CREATOR_ID}`);
+    await expect(fab).toHaveCount(1);
     await move(page, 'pushState', '/');
     await expect(fab).toHaveCount(0);
     await expect(list).toContainText(`#${POST_A_STUB.id}`);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      overlay.getByRole('button', { name: '投稿情報をエクスポート' }).click(),
+    ]);
+    const exported = await readFile(await download.path(), 'utf8');
     await overlay.getByRole('button', { name: '閉じる' }).click();
 
     // 収集を始める前の設定画面は閉じる
@@ -124,6 +135,31 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     await expect(overlay.locator('h2 + p')).toHaveText(`@${CREATOR_ID} の全投稿を収集`);
     await move(page, 'pushState', '/');
     await expect(overlay.locator('h2')).toHaveCount(0);
+
+    // 投稿情報ファイルの読み込みの途中で設定画面が閉じたら、選択画面へ進まない
+    const importFile = (leave: boolean) =>
+      page.evaluate(
+        ([json, to]) => {
+          const root = document.getElementById('fanbox-downloader-ext-overlay')?.shadowRoot;
+          const input = root?.querySelector<HTMLInputElement>('input[type="file"]');
+          if (!input) throw new Error('ファイルの入力欄が無い');
+          const files = new DataTransfer();
+          files.items.add(new File([json], 'posts.json', { type: 'application/json' }));
+          input.files = files.files;
+          input.dispatchEvent(new Event('change'));
+          if (to) history.pushState(null, '', to);
+        },
+        [exported, leave ? '/' : ''],
+      );
+    await move(page, 'pushState', `/@${CREATOR_ID}`);
+    await fab.click();
+    await importFile(true);
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(readTestState)).toMatchObject({ overlayState: 'settings' });
+    await move(page, 'pushState', `/@${CREATOR_ID}`);
+    await fab.click();
+    await importFile(false);
+    await expect(list).toContainText(`#${POST_A_STUB.id}`);
     expect(unexpectedRequests).toEqual([]);
   } finally {
     await closeSession(session);
