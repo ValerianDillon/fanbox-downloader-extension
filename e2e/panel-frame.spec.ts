@@ -56,7 +56,7 @@ async function openPanel(page: Page): Promise<void> {
 
 test('パネルを動かして大きさを変えられ、次に開いたときも同じ位置と大きさになる (Issue #77)', async () => {
   const session = await launchAndStartCollecting(JSON_RESPONSES, 'panel-frame');
-  const { page, overlay, unexpectedRequests } = session;
+  const { page, overlay, serviceWorker, unexpectedRequests } = session;
   const frame = overlay.locator('.overlay-frame');
   const heading = overlay.locator('h2');
   const list = overlay.locator('.review-post-list');
@@ -144,6 +144,9 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     await page.mouse.dblclick(240, 130);
     const reset = await boxOf(frame);
     expectBox(reset, { x: (1200 - 468) / 2, y: (900 - reset.height) / 2, width: 468 });
+    const saved = () =>
+      serviceWorker.evaluate(async () => (await chrome.storage.local.get('fbdlPanelLayout')).fbdlPanelLayout);
+    await expect.poll(saved).toMatchObject({ position: null, sizes: { other: { width: null, height: null } } });
 
     // 投稿を選ぶ画面の大きさは残っている。画面が切り替わるとドラッグは終わる
     await page.locator('#fanbox-downloader-ext-overlay').getByRole('button', { name: '投稿を収集' }).focus();
@@ -196,6 +199,15 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     // FAB は開いているパネルの後ろにある
     const front = await page.evaluate(() => document.elementFromPoint(innerWidth - 52, innerHeight - 52)?.id);
     expect(front).toBe('fanbox-downloader-ext-overlay');
+    // 低くしたパネルの中を Shift+Tab で戻っても、移った先は見出しに隠れない
+    await drag(page, [600, box.y + box.height - 1], [600, box.y + 239]);
+    expectBox(await boxOf(overlay.locator('.overlay-frame')), { height: 240 });
+    await overlay.getByRole('button', { name: '閉じる' }).focus();
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Shift+Tab');
+      const heading = await boxOf(overlay.locator('h2'));
+      expect((await boxOf(overlay.locator(':focus'))).y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+    }
     await page.mouse.click(5, 5);
     await expect(overlay.locator('.overlay-backdrop')).toHaveCount(0);
   } finally {
@@ -268,6 +280,23 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     }
     await page.waitForTimeout(100);
     expectBox(await boxOf(frame), { x: 132, y: 200, width: 438 });
+    // クリックしてすぐ同じ場所からドラッグしたときも同じ
+    await page.mouse.move(172, 230);
+    await page.mouse.down({ clickCount: 1 });
+    await page.mouse.up({ clickCount: 1 });
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.move(192, 230);
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(100);
+    expectBox(await boxOf(frame), { x: 152, y: 200, width: 438 });
+    await drag(page, [192, 230], [172, 230]);
+
+    // 見出しを押したまま動かさないうちに窓が縮んでも、表示領域に収める
+    await page.mouse.move(172, 230);
+    await page.mouse.down();
+    await page.setViewportSize({ width: 500, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(62);
+    await page.mouse.up();
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
 
@@ -322,7 +351,7 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     expectBox(await boxOf(frame), { y: bottom.y });
     await page.mouse.up();
     expectBox(await boxOf(frame), { y: bottom.y });
-    await drag(page, [340, 538], [340, 30]);
+    await drag(page, [340, bottom.y + 30], [340, 30]);
     expectBox(await boxOf(frame), { x: 300, y: 0, width: 538 });
 
     // 窓の上端に付いたパネルも、上の縁で高さを変えられる

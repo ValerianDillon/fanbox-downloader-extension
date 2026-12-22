@@ -20,6 +20,8 @@
   width: 420px;
   max-height: min(80vh, calc(100vh - 48px));
   overflow-y: auto;
+  /* Tab で移った入力欄が、上に残る見出し (43px) に隠れないようにする */
+  scroll-padding-top: 48px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
   color: #333;
   font-size: 14px;

@@ -14,6 +14,9 @@ import {
   watchPanelLayout,
 } from './panel-layout';
 
+/** ダブルクリックの間に、ポインターがこれだけ動いてもクリックとみなす */
+const CLICK_SLOP_PX = 4;
+
 type Drag = {
   readonly pointerId: number;
   readonly startX: number;
@@ -37,6 +40,11 @@ export class PanelFrame {
   private layout: PanelLayout = DEFAULT_PANEL_LAYOUT;
   private kind: PanelKind = 'other';
   private drag: Drag | null = null;
+  /**
+   * 見出しを、動かさずに続けて押した回数。
+   * つまみと見出しを続けて押したときも、クリックの直後にドラッグしたときも、外枠には dblclick が届く
+   */
+  private headingPresses = 0;
   private backdrop: HTMLElement | null = null;
   private frame: HTMLElement | null = null;
   private panel: HTMLElement | null = null;
@@ -85,16 +93,14 @@ export class PanelFrame {
       handle.addEventListener('pointerdown', (e) => this.startDrag(e, edge));
       frame.appendChild(handle);
     }
-    // 続けて見出しを押した回数。つまみと見出しを続けて押しても、外枠には dblclick が届く
-    let headingPresses = 0;
     frame.addEventListener('pointerdown', (e) => {
       const onHeading = e.target instanceof Element && e.target.closest('h2') !== null;
-      headingPresses = onHeading ? headingPresses + 1 : 0;
+      this.headingPresses = onHeading ? this.headingPresses + 1 : 0;
       if (onHeading) this.startDrag(e, null);
     });
     // 押した時点で外枠が pointer capture を持つので、dblclick の target は見出しにならない
     frame.addEventListener('dblclick', () => {
-      if (headingPresses >= 2) this.reset();
+      if (this.headingPresses >= 2) this.reset();
     });
     frame.addEventListener('pointermove', (e) => this.moveDrag(e));
     // pointerup でも pointercancel でも、capture が外れるときに届く
@@ -109,7 +115,8 @@ export class PanelFrame {
     this.panel = panel;
     // 窓の大きさは背景に、中身の増減は外枠に現れる
     this.observer = new ResizeObserver(() => {
-      if (!this.endDragIfResized()) this.apply();
+      this.endDragIfResized();
+      this.apply();
     });
     this.observer.observe(backdrop);
     this.observer.observe(frame);
@@ -163,6 +170,7 @@ export class PanelFrame {
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (drag.rect === null && dx === 0 && dy === 0) return;
+    if (Math.hypot(dx, dy) > CLICK_SLOP_PX) this.headingPresses = 0;
     const { start, edge, viewport } = drag;
     drag.rect = edge
       ? resizeRect(start, edge, dx, dy, viewport)

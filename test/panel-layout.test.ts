@@ -78,11 +78,14 @@ describe('resizeRect', () => {
     expect(resizeRect(start, 'nw', 5000, 5000, VIEWPORT)).toEqual({ left: 280, top: 160, width: 320, height: 240 });
   });
 
-  test('下限より小さくても、動かしていない向きは変えない', () => {
+  test('下限より小さいときは、広げる向きに動かすまで変えない', () => {
     const low = { left: 200, top: 100, width: 300, height: 160 };
     expect(resizeRect(low, 'se', 50, 0, VIEWPORT)).toEqual({ ...low, width: 350 });
     expect(resizeRect(low, 'nw', -50, 0, VIEWPORT)).toEqual({ ...low, left: 150, width: 350 });
     expect(resizeRect(low, 'se', 0, 100, VIEWPORT)).toEqual({ ...low, height: 260 });
+    expect(resizeRect(low, 's', 0, -1, VIEWPORT)).toEqual(low);
+    expect(resizeRect(low, 'n', 0, 1, VIEWPORT)).toEqual(low);
+    expect(resizeRect(low, 's', 0, 1, VIEWPORT)).toEqual({ ...low, height: 240 });
     expect(resizeRect(low, 'nw', 0, -100, VIEWPORT)).toEqual({ ...low, top: 0, height: 260 });
   });
 
