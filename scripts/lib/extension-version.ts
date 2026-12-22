@@ -21,7 +21,7 @@ export function parseChromeExtensionVersion(value: unknown): string {
   return value;
 }
 
-/** package.json を唯一の版番号 SoT として manifest template へ反映する。 */
+/** package.json をバージョンの唯一の SoT として manifest template へ反映する。 */
 export function applyExtensionVersion(packageJson: unknown, manifestTemplate: unknown): Record<string, unknown> {
   if (!isRecord(packageJson)) {
     throw new Error('package.json のルートはオブジェクトである必要があります');

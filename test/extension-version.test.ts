@@ -6,8 +6,8 @@ import {
   parseChromeExtensionVersion,
 } from '../scripts/lib/extension-version';
 
-describe('Chrome 拡張の版番号', () => {
-  test('リポジトリの package.json と manifest template から現在の版番号を生成する', () => {
+describe('Chrome 拡張のバージョン', () => {
+  test('リポジトリの package.json と manifest template から現在のバージョンを生成する', () => {
     const packageJson = JSON.parse(readFileSync('package.json', 'utf-8'));
     const template = JSON.parse(readFileSync('static/manifest.template.json', 'utf-8'));
 
@@ -31,7 +31,7 @@ describe('Chrome 拡張の版番号', () => {
     expect(() => parseChromeExtensionVersion(version)).toThrow();
   });
 
-  test('package.json の版番号を template へ反映し、入力は変更しない', () => {
+  test('package.json のバージョンを template へ反映し、入力は変更しない', () => {
     const packageJson = { name: 'fanbox-downloader-extension', version: '2.0.0' };
     const template = { manifest_version: 3, version: MANIFEST_VERSION_PLACEHOLDER };
 
@@ -42,7 +42,7 @@ describe('Chrome 拡張の版番号', () => {
     expect(template.version).toBe(MANIFEST_VERSION_PLACEHOLDER);
   });
 
-  test('固定版番号が残った template を拒否する', () => {
+  test('固定のバージョンが残った template を拒否する', () => {
     expect(() => applyExtensionVersion({ version: '2.0.0' }, { version: '1.0.0' })).toThrow(
       MANIFEST_VERSION_PLACEHOLDER,
     );

@@ -921,7 +921,7 @@ describe('履歴レコードの復号', () => {
         schemaVersion,
         decoded: null,
       });
-      // 保存形式 1 の形をしていても、版番号が 1 でなければ形式 1 として移さない
+      // 保存形式 1 の形をしていても、バージョン番号が 1 でなければ形式 1 として移さない
       const legacyShaped = { ...storedRichHistory(1), schemaVersion };
       expect({ schemaVersion, decoded: decodeCreatorHistory(legacyShaped, 'creator-1') }).toEqual({
         schemaVersion,

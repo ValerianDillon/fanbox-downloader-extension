@@ -31,7 +31,7 @@ function readJson(path: string): unknown {
 }
 
 async function main() {
-  // 出力先を消す前に版番号と template を検証し、設定不備で既存ビルドだけを失わないようにする。
+  // 出力先を消す前にバージョンと template を検証し、設定不備で既存ビルドだけを失わないようにする。
   const manifest = applyExtensionVersion(readJson('package.json'), readJson('static/manifest.template.json'));
   const version = manifest.version;
 
