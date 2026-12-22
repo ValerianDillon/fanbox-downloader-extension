@@ -5,7 +5,10 @@ import type { DownloadProgress, FileSystemFileHandle, MediaFetchAttempt } from '
 import {
   createConcurrentFetchFile,
   createMediaCooldown,
+  discardEmptySaveFile,
   downloadAsZip,
+  EMPTY_FILE_LEFT_MESSAGE,
+  EMPTY_FILE_REMOVED_MESSAGE,
   fetchWithRetry,
   formatDownloadLog,
   preflightDownload,
@@ -967,5 +970,158 @@ describe('Issue #55: picker より前の検証 (preflightDownload)', () => {
         }),
       ),
     ).not.toThrow();
+  });
+});
+
+describe('保存できなかったときの保存先', () => {
+  type SaveFileOptions = {
+    createFails?: Error;
+    writeFails?: Error;
+    closeFails?: Error;
+    removeFails?: Error;
+    /** close() が失敗を返しても、保存先には反映済みにする */
+    commitsBeforeCloseFails?: boolean;
+  };
+
+  /** picker が返すハンドルの代わり。内容は close() が成功したときだけ反映し、開いたままのストリームがあれば消せない */
+  function makeSaveFile(options: SaveFileOptions = {}) {
+    const state = { exists: true, size: 0, open: false };
+    let written = 0;
+    const handle = {
+      createWritable: async () => {
+        if (options.createFails) throw options.createFails;
+        state.open = true;
+        return {
+          write: async (data: Uint8Array) => {
+            if (options.writeFails) throw options.writeFails;
+            written += data.length;
+          },
+          close: async () => {
+            if (options.closeFails) {
+              if (options.commitsBeforeCloseFails) state.size = written;
+              throw options.closeFails;
+            }
+            state.open = false;
+            state.size = written;
+          },
+          abort: async () => {
+            state.open = false;
+          },
+        };
+      },
+      getFile: async () => {
+        if (!state.exists) throw new DOMException('見つからない', 'NotFoundError');
+        return { size: state.size };
+      },
+      remove: async () => {
+        if (options.removeFails) throw options.removeFails;
+        if (state.open) throw new DOMException('使用中', 'NoModificationAllowedError');
+        state.exists = false;
+      },
+    };
+    return { handle: handle as unknown as FileSystemFileHandle, state };
+  }
+
+  const url = 'https://downloads.fanbox.cc/f';
+  const json = withManifest({
+    id: 'u',
+    url: '#main',
+    tags: [],
+    postCount: 1,
+    fileCount: 1,
+    posts: [
+      {
+        originalName: '投稿',
+        encodedName: '投稿',
+        informationText: '',
+        htmlText: '',
+        tags: [],
+        files: [{ url, originalName: 'f.bin', encodedName: 'f.bin' }],
+      },
+    ],
+  });
+
+  let restoreRuntime: (() => void) | undefined;
+  afterEach(() => {
+    restoreRuntime?.();
+    restoreRuntime = undefined;
+  });
+
+  async function save(handle: FileSystemFileHandle, signal = new AbortController().signal, progress = noopProgress) {
+    restoreRuntime = installFakeMediaRuntime(
+      simpleResponder(() => ({ status: 200, body: new Uint8Array([1]) })),
+    ).restore;
+    return downloadAsZip(handle, json, progress, signal);
+  }
+
+  test.each([
+    ['createWritable()', { createFails: new Error('失敗の理由') }],
+    ['書き込み', { writeFails: new Error('失敗の理由') }],
+    ['close()', { closeFails: new Error('失敗の理由') }],
+  ] as const)('%s が失敗したら空のファイルを消し、元の理由と消したことを伝える', async (_, options) => {
+    const { handle, state } = makeSaveFile(options);
+
+    const error = await save(handle).catch((e: unknown) => e as Error);
+
+    expect(state.exists).toBe(false);
+    expect((error as Error).message).toBe(`失敗の理由\n${EMPTY_FILE_REMOVED_MESSAGE}`);
+  });
+
+  test('中断した後で保存に失敗しても、空のファイルを消す', async () => {
+    const { handle, state } = makeSaveFile({ closeFails: new Error('失敗の理由') });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(save(handle, controller.signal)).rejects.toThrow(EMPTY_FILE_REMOVED_MESSAGE);
+    expect(state.exists).toBe(false);
+  });
+
+  test('中断しても ZIP を閉じられたら、途中までの ZIP を残す', async () => {
+    const { handle, state } = makeSaveFile();
+    const controller = new AbortController();
+    const { zip } = await save(handle, controller.signal, {
+      ...noopProgress,
+      onLog: (message) => {
+        if (message.startsWith('download ')) controller.abort();
+      },
+    });
+
+    expect(zip.aborted).toBe(true);
+    expect(state.exists).toBe(true);
+    expect(state.size).toBeGreaterThan(0);
+  });
+
+  test('消せなければ、空のファイルが残りうることを伝える', async () => {
+    const { handle, state } = makeSaveFile({
+      writeFails: new Error('失敗の理由'),
+      removeFails: new DOMException('拒否', 'NotAllowedError'),
+    });
+
+    const error = await save(handle).catch((e: unknown) => e as Error);
+
+    expect(state.exists).toBe(true);
+    expect((error as Error).message).toBe(`失敗の理由\n${EMPTY_FILE_LEFT_MESSAGE}`);
+  });
+
+  test('中身が反映された後の失敗では、ファイルを消さず元の例外をそのまま投げる', async () => {
+    const failure = new Error('失敗の理由');
+    const { handle, state } = makeSaveFile({ closeFails: failure, commitsBeforeCloseFails: true });
+
+    await expect(save(handle)).rejects.toBe(failure);
+    expect(state.exists).toBe(true);
+  });
+
+  test('保存先が既に無ければ、何も残っていないものとして扱う', async () => {
+    const { handle, state } = makeSaveFile();
+    state.exists = false;
+
+    expect(await discardEmptySaveFile(handle)).toBe('none');
+  });
+
+  test('remove() の無いブラウザでは、残りうるものとして扱う', async () => {
+    const { handle } = makeSaveFile();
+    (handle as { remove?: unknown }).remove = undefined;
+
+    expect(await discardEmptySaveFile(handle)).toBe('left');
   });
 });

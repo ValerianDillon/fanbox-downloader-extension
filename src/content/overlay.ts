@@ -10,6 +10,7 @@ import { createCollectionFile, restoreCollectionFile } from './collection-file';
 import type { DownloadProgress, FileSystemFileHandle } from './downloader';
 import {
   DEFAULT_MEDIA_CONCURRENCY,
+  discardEmptySaveFile,
   downloadAsZip,
   formatDownloadLog,
   MAX_MEDIA_CONCURRENCY,
@@ -119,8 +120,7 @@ export const TRANSPORT_EXHAUSTED_HEADLINE = '通信に失敗したため途中�
  * この場合 review へ進まず ZIP も保存しない。保存先の確保は review の確定時に初めて行うので、
  * **この経路では showSaveFilePicker を呼ばず、0 バイトのファイルも残らない** (Issue #55)。
  * 以前は収集より前に picker を呼んでいたため、書き込みを一切しなくても 0 バイトのファイルが
- * 残っていた (ハンドルからは新規作成か上書き対象の既存ファイルかを区別できず、無条件に削除すると
- * 利用者が残したいファイルを消しかねないので、削除もできなかった)。
+ * 残っていた。
  */
 export const NOTHING_SAVED_HEADLINE = '保存できる投稿がなかったため ZIP を保存しませんでした';
 
@@ -1438,7 +1438,11 @@ export class OverlayController {
     confirmBtn.disabled = true;
     pickSaveHandle(ctx.creatorId, () => this.downloadRunId === runId)
       .then((handle) => {
-        if (this.downloadRunId !== runId || this.review !== ctx) return;
+        if (this.downloadRunId !== runId || this.review !== ctx) {
+          // 保存先を選んでいる間に review が閉じられた。書き込みは始めないので、picker が作った空のファイルを残さない
+          void discardEmptySaveFile(handle);
+          return;
+        }
         this.startDownloading(ctx, runId, prepared, handle);
       })
       .catch((e: unknown) => {
