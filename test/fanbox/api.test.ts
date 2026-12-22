@@ -45,6 +45,11 @@ describe('detectPage', () => {
       expect(result).toEqual({ type: 'creator', creatorId: 'testcreator' });
     });
 
+    test.each(['?utm_source=x', '#section', '?next=/posts/1', '#/posts/1'])('creator ページ (末尾に %s)', (suffix) => {
+      const result = detectPage(`https://www.fanbox.cc/@testcreator${suffix}`);
+      expect(result).toEqual({ type: 'creator', creatorId: 'testcreator' });
+    });
+
     test('post ページ', () => {
       const result = detectPage('https://www.fanbox.cc/@testcreator/posts/12345');
       expect(result).toEqual({ type: 'post', creatorId: 'testcreator', postId: '12345' });
