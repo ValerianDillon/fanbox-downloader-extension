@@ -214,9 +214,16 @@ describe('保存履歴の優先 (Issue #78)', () => {
     const failed = queue.run('history', async () => {
       throw new Error('x');
     });
+    const thrown = queue.run('diagnostics', () => {
+      throw new Error('y');
+    });
     const next = queue.run('diagnostics', async () => 1);
-    await expect(failed).rejects.toThrow('x');
-    expect(await next).toBe(1);
+    const results = await Promise.allSettled([failed, thrown, next]);
+    expect(results).toMatchObject([
+      { status: 'rejected', reason: { message: 'x' } },
+      { status: 'rejected', reason: { message: 'y' } },
+      { status: 'fulfilled', value: 1 },
+    ]);
   });
 
   /** 容量を超える `set` を失敗させる */

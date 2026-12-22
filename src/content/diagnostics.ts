@@ -102,10 +102,13 @@ export class DiagRun {
   /** 実行の終わりを記録して送る。2 回目からは何もしない */
   end(result: DiagWord, fields: DiagFields = {}): void {
     if (this.ended) return;
+    const last = result === 'ok' ? undefined : this.snapshotSource?.().fields;
+    // 件数の上限に達して送るときに、終わった実行を実行中として残さない
+    this.snapshotSource = null;
     this.record('end', {
       result,
       ms: performance.now() - this.startedAt,
-      last: result === 'ok' ? undefined : this.snapshotSource?.().fields,
+      last,
       ...fields,
     });
     this.ended = true;

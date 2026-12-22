@@ -935,6 +935,8 @@ export class OverlayController {
     checkbox.id = 'diagnostics-enabled';
     checkbox.checked = status?.on ?? false;
     checkbox.disabled = status === null;
+    // 状態を読めなかったときに、オフと読める表示にしない
+    checkbox.indeterminate = status === null && errorMessage !== null;
     // 表示は service worker の応答を受けてから変える。先にオフと表示すると、
     // その後に、書き込みを待っていた記録が残りうる
     checkbox.addEventListener('click', (e) => {
@@ -1765,8 +1767,10 @@ export class OverlayController {
         run,
       );
 
-      stage = 'history';
-      run.flush();
+      if (!signal.aborted) {
+        stage = 'history';
+        run.flush();
+      }
 
       // 状態に触る前に現行かを見る (ZIP フェーズと同じ順序)
       if (!this.isCurrentCollect(signal)) return;

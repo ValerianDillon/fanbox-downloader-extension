@@ -16,7 +16,13 @@ export class StorageQueue {
   run<T>(kind: 'history' | 'diagnostics', task: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       // 失敗は呼び出し側へ返し、後続は止めない
-      this[kind].push(() => task().then(resolve, reject));
+      this[kind].push(async () => {
+        try {
+          resolve(await task());
+        } catch (e) {
+          reject(e);
+        }
+      });
       void this.drain();
     });
   }

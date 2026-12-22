@@ -121,7 +121,7 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
     expect(media).toHaveLength(Object.keys(FILE_BODIES).length);
     for (const event of media) {
       expect(event).toMatchObject({ status: 200, reason: 'complete', attempt: 0, resumes: 0 });
-      expect(event.host).not.toBe('other');
+      expect(['downloads.fanbox.cc', 'pximg.net']).toContain(event.host);
       expect(event.relayMs).toEqual(expect.any(Number));
     }
     expect(of('zip')[0].writeBytes).toBeGreaterThan(0);
@@ -161,6 +161,23 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
     await expect(exportButton).toBeDisabled();
     await expect(checkbox).toBeChecked();
     expect(await storedKeys()).toEqual(['fbdlDiagSession']);
+
+    // 状態を読めなかったときは、オンともオフとも表示しない
+    await page.goto(CREATOR_PAGE_URL);
+    await serviceWorker.evaluate(() => {
+      const area = chrome.storage.local;
+      const get = area.get;
+      area.get = (async () => {
+        area.get = get;
+        throw new Error('get failed');
+      }) as typeof area.get;
+    });
+    await page.locator('#fanbox-downloader-ext-fab button').click();
+    await expect(overlay.locator('#diagnostics .review-error')).toContainText('get failed');
+    await expect(checkbox).toBeChecked({ indeterminate: true });
+    await expect(checkbox).toBeDisabled();
+    await openPanel(page);
+    await expect(checkbox).toBeChecked();
 
     // 世代のキーを消し終えるまでは、オフと表示しない
     await serviceWorker.evaluate(() => {

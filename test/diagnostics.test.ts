@@ -173,6 +173,18 @@ describe('診断ログの記録 (Issue #78)', () => {
     expect(events().filter((event) => event.type === 'media')).toHaveLength(150);
   });
 
+  test('終わった実行を、同じ単位に実行中として残さない', async () => {
+    const diagnostics = await start();
+    const run = diagnostics.startRun('zip', {});
+    run.setSnapshot(() => ({ key: 'x', fields: { stage: 'close' } }));
+    // 始まりと終わりを足して、件数の上限 (200 件) ちょうどになる
+    for (let i = 0; i < 198; i++) run.record('media', { n: i });
+    run.end('failed');
+    expect(units).toHaveLength(1);
+    expect(events().at(-1)).toMatchObject({ type: 'end', last: { stage: 'close' } });
+    expect(units[0].active).toEqual([]);
+  });
+
   test('段階が終わったら、実行の途中でも送る', async () => {
     const diagnostics = await start();
     const run = diagnostics.startRun('zip', {});
