@@ -21,18 +21,6 @@ diagnostics.start();
 // 初回実行
 updateFab();
 
-// SPA ナビゲーション検知 (pushState/replaceState)
-const originalPushState = history.pushState.bind(history);
-const originalReplaceState = history.replaceState.bind(history);
-
-history.pushState = (...args: Parameters<typeof history.pushState>) => {
-  originalPushState(...args);
-  updateFab();
-};
-
-history.replaceState = (...args: Parameters<typeof history.replaceState>) => {
-  originalReplaceState(...args);
-  updateFab();
-};
-
-window.addEventListener('popstate', () => updateFab());
+// ページを読み直さない移動も追う。history の関数は差し替えない。content script は ISOLATED world で動き、
+// 差し替えてもページの呼び出しには届かない
+navigation.addEventListener('currententrychange', updateFab);

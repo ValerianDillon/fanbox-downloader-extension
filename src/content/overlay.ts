@@ -328,6 +328,11 @@ function buildDownloadOutcome(params: CompleteMessageParams): string {
   return `${headline}${failedSuffix}`;
 }
 
+function isSamePage(a: PageType, b: PageType): boolean {
+  const postIdOf = (page: PageType) => (page?.type === 'post' ? page.postId : undefined);
+  return a?.creatorId === b?.creatorId && postIdOf(a) === postIdOf(b);
+}
+
 /**
  * 保存先のファイル名。
  *
@@ -586,19 +591,21 @@ export class OverlayController {
   setPageType(pageType: PageType) {
     // SPA 遷移で creator が変わったら、読み込み済みの履歴も進行中の読み込みも捨てる。
     // 残すと別の creator の保存実績を根拠に post.info を省きうる (Issue #56)
-    const creatorChanged = pageType?.creatorId !== this.pageType?.creatorId;
-    if (creatorChanged) {
+    const previous = this.pageType;
+    if (pageType?.creatorId !== previous?.creatorId) {
       this.history = null;
       this.historyLoaded = false;
       this.historyGeneration++;
     }
     this.pageType = pageType;
-    // 設定画面を開いたまま遷移したら、移った先の履歴を読み直して表示も更新する。
-    // 更新しないと、前の creator の件数を出したまま「記録を削除」がこちらの creator に効く
-    if (creatorChanged && this.state === 'settings' && this.panelEl) {
-      this.renderHistoryRow();
-      void this.loadHistory();
-    }
+    // 設定画面を開いたまま遷移したら、移った先の内容で開き直す。
+    // 前の表示を残すと、「収集」と「記録を削除」が、表示と違う対象に効く
+    if (this.state === 'settings' && this.panelEl && !isSamePage(previous, pageType)) this.showPanel();
+  }
+
+  /** 対象の無いページへ移った。収集を始めた後は、集めた結果や書きかけの ZIP を失わせないように続ける */
+  leavePage() {
+    if (this.state === 'settings') this.hidePanel();
   }
 
   showPanel() {
@@ -1003,6 +1010,8 @@ export class OverlayController {
   private async importCollectionFile(file: File, button: HTMLButtonElement) {
     const pageCreatorId = this.pageType?.creatorId;
     if (pageCreatorId === undefined || this.state !== 'settings') return;
+    // 読み込みの間に設定画面を閉じるか、ページを移って開き直したら、結果を今の画面へ持ち込まない
+    const panel = this.panelEl;
     button.disabled = true;
     const errorEl = this.shadowRoot.getElementById('import-error');
     if (errorEl) errorEl.hidden = true;
@@ -1012,7 +1021,7 @@ export class OverlayController {
       const currentHistory = await acquireHistoryForCollect(this.deletingCreators.get(pageCreatorId), () =>
         readCreatorHistoryForCollect(pageCreatorId, undefined, run),
       );
-      if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
+      if (this.panelEl !== panel || this.state !== 'settings') return;
       const utils = new DownloadUtils();
       const plan = prepareHistoryPlan(utils, historyForCollect(currentHistory, pageCreatorId));
       const imported = restoreCollectionFile(value, utils, plan.allocator, plan.history);
@@ -1025,7 +1034,7 @@ export class OverlayController {
     } catch (error) {
       run.fail('read-file', error);
       run.end('failed');
-      if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
+      if (this.panelEl !== panel || this.state !== 'settings') return;
       if (errorEl) {
         errorEl.textContent = error instanceof Error ? error.message : String(error);
         errorEl.hidden = false;
@@ -1692,7 +1701,9 @@ export class OverlayController {
   }
 
   private async startCollecting(settings: CollectorSettings, includePreviouslySaved = false) {
-    if (!this.pageType) return;
+    // 収集の途中でページが変わっても、始めたときの対象を集める
+    const pageType = this.pageType;
+    if (!pageType) return;
     resetTestState();
     // 新しい収集を始めた時点で、前の ZIP フェーズの結果は観測状態に載せてはいけない
     this.downloadRunId++;
@@ -1710,7 +1721,7 @@ export class OverlayController {
     let done = 0;
     let total = 0;
     const run = diagnostics.startRun('collect', {
-      creator: this.pageType.type === 'creator',
+      creator: pageType.type === 'creator',
       ignoreFree: settings.isIgnoreFree,
       limit: settings.limit,
       apiIntervalMs: settings.apiIntervalMs,
@@ -1721,13 +1732,12 @@ export class OverlayController {
     try {
       // 進行中の削除を待ってから storage を読み直す (理由は acquireHistoryForCollect の JSDoc)。
       // 保存先の確保は review の確定時なので、ここで待ってもユーザアクティベーションは失効しない
-      const collectCreatorId = this.pageType.creatorId;
-      const history = await acquireHistoryForCollect(this.deletingCreators.get(collectCreatorId), () =>
-        readCreatorHistoryForCollect(collectCreatorId, signal, run),
+      const { creatorId } = pageType;
+      const history = await acquireHistoryForCollect(this.deletingCreators.get(creatorId), () =>
+        readCreatorHistoryForCollect(creatorId, signal, run),
       );
       if (!this.isCurrentCollect(signal)) return;
-      const creatorId = this.pageType.creatorId;
-      const postId = this.pageType.type === 'post' ? this.pageType.postId : undefined;
+      const postId = pageType.type === 'post' ? pageType.postId : undefined;
 
       stage = 'collecting';
       const result = await collect(

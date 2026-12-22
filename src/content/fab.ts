@@ -74,7 +74,7 @@ export class FabManager {
   }
 
   hide() {
-    this.overlayController?.hidePanel();
+    this.overlayController?.leavePage();
     if (this.fabHost) {
       this.fabHost.remove();
       this.fabHost = null;
