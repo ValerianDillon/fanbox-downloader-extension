@@ -235,7 +235,7 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await expect.poll(async () => (await boxOf(frame)).width).toBe(438);
     expectBox(await boxOf(frame), { x: 132, y: 100 });
 
-    // ドラッグ中に窓が狭くなっても、見出しは表示領域に残る
+    // ドラッグ中に窓が狭くなったら、そこまでの値で終える。見出しは表示領域に残る
     await page.mouse.move(172, 130);
     await page.mouse.down();
     await page.mouse.move(172, 230);
@@ -247,7 +247,7 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
 
-    // 横へのドラッグの途中で窓が低くなっても、縦の位置は覚え直さない
+    // 窓が変わった後にポインターを動かしても、パネルは動かない
     await page.mouse.move(172, 230);
     await page.mouse.down();
     await page.mouse.move(272, 230);
@@ -257,8 +257,19 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await page.mouse.up();
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
-    expectBox(await boxOf(frame), { x: 242, width: 438 });
-    await drag(page, [282, 230], [172, 230]);
+    expectBox(await boxOf(frame), { x: 232, width: 438 });
+    await drag(page, [272, 230], [172, 230]);
+    await page.mouse.move(569, 400);
+    await page.mouse.down();
+    await page.mouse.move(589, 400);
+    await page.setViewportSize({ width: 400, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).width).toBe(400);
+    await page.mouse.move(589, 410);
+    await page.mouse.up();
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await expect.poll(async () => (await boxOf(frame)).width).toBe(458);
+    expectBox(await boxOf(frame), { x: 132, y: 200 });
+    await drag(page, [589, 400], [569, 400]);
 
     // 開いたままの別のタブで大きさを変えた後に、このタブで位置だけを変える
     const other = await context.newPage();
@@ -275,6 +286,20 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     expectBox(await boxOf(frame), { x: 300, y: 0, width: 538 });
     await expect.poll(async () => (await boxOf(otherFrame)).x).toBe(300);
     expectBox(await boxOf(otherFrame), { width: 538 });
+
+    // 幅を狭めて高さが増えた後に幅を戻しても、離した瞬間に縦へ動かない
+    await drag(page, [340, 30], [340, 890]);
+    const bottom = await boxOf(frame);
+    await drag(page, [837, 700], [619, 700]);
+    expect((await boxOf(frame)).y).toBeLessThan(bottom.y - 10);
+    await page.mouse.move(619, 700);
+    await page.mouse.down();
+    await page.mouse.move(837, 700);
+    expectBox(await boxOf(frame), { y: bottom.y });
+    await page.mouse.up();
+    expectBox(await boxOf(frame), { y: bottom.y });
+    await drag(page, [340, 538], [340, 30]);
+    expectBox(await boxOf(frame), { x: 300, y: 0, width: 538 });
 
     // 窓の上端に付いたパネルも、上の縁で高さを変えられる
     const atTop = await boxOf(frame);

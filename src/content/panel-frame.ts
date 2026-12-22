@@ -21,9 +21,8 @@ type Drag = {
   readonly start: Rect;
   /** null は移動 */
   readonly edge: ResizeEdge | null;
-  /** 押した点から動いた量 */
-  dx: number;
-  dy: number;
+  /** 押したときの表示領域。変わったらドラッグを終える */
+  readonly viewport: Viewport;
   /** 動かしていなければ null。押しただけの操作を、位置を決めた操作として覚えないため */
   rect: Rect | null;
 };
@@ -107,7 +106,9 @@ export class PanelFrame {
     this.frame = frame;
     this.panel = panel;
     // 窓の大きさは背景に、中身の増減は外枠に現れる
-    this.observer = new ResizeObserver(() => this.apply());
+    this.observer = new ResizeObserver(() => {
+      if (!this.endDragIfResized()) this.apply();
+    });
     this.observer.observe(backdrop);
     this.observer.observe(frame);
     return panel;
@@ -148,8 +149,7 @@ export class PanelFrame {
       startY: e.clientY,
       start: { left, top, width, height },
       edge,
-      dx: 0,
-      dy: 0,
+      viewport: this.viewport(),
       rect: null,
     };
     this.frame.setPointerCapture(e.pointerId);
@@ -157,14 +157,11 @@ export class PanelFrame {
 
   private moveDrag(e: PointerEvent): void {
     const drag = this.drag;
-    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag || drag.pointerId !== e.pointerId || this.endDragIfResized()) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     if (drag.rect === null && dx === 0 && dy === 0) return;
-    drag.dx = dx;
-    drag.dy = dy;
-    const { start, edge } = drag;
-    const viewport = this.viewport();
+    const { start, edge, viewport } = drag;
     drag.rect = edge
       ? resizeRect(start, edge, dx, dy, viewport)
       : { ...start, ...fitPosition({ left: start.left + dx, top: start.top + dy }, start, viewport) };
@@ -176,13 +173,12 @@ export class PanelFrame {
    * 動いていない向きは、中身に合わせた高さや、表示領域に収めるために補正した値でありうる。
    * 大きさだけが動いた向きでは、位置も見えているとおりに覚える。補正する前の位置を残すと、離したときにパネルが動く
    */
-  private layoutAfter({ start, edge, dx, dy, rect }: Drag): PanelLayout {
+  private layoutAfter({ start, rect }: Drag): PanelLayout {
     const { position, sizes } = this.layout;
     if (!rect) return this.layout;
     const size = sizes[this.kind];
-    // ドラッグの途中で窓が縮むと、動かしていない向きの値も補正で変わる。ポインターを動かした向きだけを見る
-    const movedX = dx !== 0 && edge !== 'n' && edge !== 's' && (rect.left !== start.left || rect.width !== start.width);
-    const movedY = dy !== 0 && edge !== 'e' && edge !== 'w' && (rect.top !== start.top || rect.height !== start.height);
+    const movedX = rect.left !== start.left || rect.width !== start.width;
+    const movedY = rect.top !== start.top || rect.height !== start.height;
     if (!movedX && !movedY) return this.layout;
     return {
       position: {
@@ -192,11 +188,23 @@ export class PanelFrame {
       sizes: {
         ...sizes,
         [this.kind]: {
-          width: movedX && rect.width !== start.width ? rect.width : size.width,
-          height: movedY && rect.height !== start.height ? rect.height : size.height,
+          width: rect.width === start.width ? size.width : rect.width,
+          height: rect.height === start.height ? size.height : rect.height,
         },
       },
     };
+  }
+
+  /**
+   * 窓の大きさが変わっていたら、そこまでの値でドラッグを終える。
+   * 続けると、新しい表示領域に収めるための補正と、利用者が動かした量を分けられない
+   */
+  private endDragIfResized(): boolean {
+    if (!this.drag) return false;
+    const { width, height } = this.viewport();
+    if (width === this.drag.viewport.width && height === this.drag.viewport.height) return false;
+    this.endDrag();
+    return true;
   }
 
   private endDrag(): void {
@@ -217,11 +225,10 @@ export class PanelFrame {
     void savePanelLayout(layout);
   }
 
-  /** 覚えている位置と大きさを、今の表示領域に収めて表示する。ドラッグ中はポインターの位置に合わせる */
+  /** 覚えている位置と大きさを、今の表示領域に収めて表示する。ドラッグ中は、今離したら覚える値で表示する */
   private apply(): void {
-    const rect = this.drag?.rect;
     const { position, sizes } = this.drag ? this.layoutAfter(this.drag) : this.layout;
-    this.place(rect ?? position, fitSize(sizes[this.kind], this.viewport()));
+    this.place(position, fitSize(sizes[this.kind], this.viewport()));
   }
 
   private place(position: PanelLayout['position'], size: PanelSize): void {
