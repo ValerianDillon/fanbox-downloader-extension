@@ -9,7 +9,7 @@
     "lint": "biome check --write .",
     "lint:ci": "biome ci --error-on-warnings .",
     "typecheck": "tsc --noEmit",
-    "test": "sh -c 'bun test \"${@:-test}\"' --",
+    "test": "sh -c 'bun test --parallel \"${@:-test}\"' --",
     "test:smoke": "bun run build:test && playwright test"
   },
   "repository": {
