@@ -85,6 +85,16 @@ describe('診断ログの保存 (Issue #78)', () => {
     expect(unitKeys()).toHaveLength(1);
   });
 
+  test('消してもオフにしても、保存履歴とほかの設定は残す', async () => {
+    const kept = { [historyKeyFor('creator')]: { creatorId: 'creator' }, fbdlPanelLayout: { position: null } };
+    for (const [key, value] of Object.entries(kept)) backing.set(key, value);
+    await store.setEnabled(true);
+    await store.append(makeUnit(session(), 0));
+    await store.clear();
+    await store.setEnabled(false);
+    expect(Object.fromEntries(backing)).toEqual(kept);
+  });
+
   test('消す途中で止まっても、消す前の世代の単位はもう書かれない', async () => {
     const area = createFakeLocalStorage(backing);
     const failing: HistoryStorageArea = {
