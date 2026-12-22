@@ -280,6 +280,7 @@ describe('検索結果だけの選択', () => {
 describe('投稿ページの URL', () => {
   test('creatorId と postId から組み立てる', () => {
     expect(postPageUrl('creator-1', '12345')).toBe('https://www.fanbox.cc/@creator-1/posts/12345');
+    expect(postPageUrl('creator_1', '12345')).toBe('https://www.fanbox.cc/@creator_1/posts/12345');
   });
 
   test.each([

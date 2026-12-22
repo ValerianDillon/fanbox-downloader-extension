@@ -1303,7 +1303,8 @@ export class OverlayController {
         link.href = url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
-        link.textContent = post.name;
+        // 題名が空だとリンクの幅が 0 になり、押せない
+        link.textContent = post.name || '(無題)';
         title.appendChild(link);
       }
       label.appendChild(title);
