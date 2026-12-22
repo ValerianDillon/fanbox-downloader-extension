@@ -4,6 +4,7 @@ import {
   type MediaStreamRequest,
   parseContentRange,
 } from '../media-stream-protocol';
+import { retryAfterSeconds } from './diagnostics';
 
 /**
  * chrome.runtime.Port のうち content script 側の受信処理が使う部分。
@@ -77,7 +78,7 @@ export type MediaTransfer = {
   bodyMs: number;
   /** 最後の接続で受け取った応答ヘッダー。受け取る前は 0 と null */
   status: number;
-  retryAfter: string | null;
+  retryAfterSec: ReturnType<typeof retryAfterSeconds>;
   /** 受け取った本文のバイト数。つなぎ直しで捨てた分も含む */
   bytes: number;
   resumes: number;
@@ -148,7 +149,7 @@ export async function fetchMediaViaPort(
     if (transfer) {
       transfer.stage = 'head';
       transfer.status = 0;
-      transfer.retryAfter = null;
+      transfer.retryAfterSec = null;
       transfer.relayMs = null;
     }
     const outcome = await streamOnce(url, received, validator, signal, deps, {
@@ -156,7 +157,7 @@ export async function fetchMediaViaPort(
         headAt = performance.now();
         if (!transfer) return;
         transfer.status = status;
-        transfer.retryAfter = retryAfter;
+        transfer.retryAfterSec = retryAfterSeconds(retryAfter);
         transfer.stage = 'body';
         transfer.headMs += headAt - startedAt;
       },

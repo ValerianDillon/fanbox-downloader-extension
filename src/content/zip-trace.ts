@@ -1,15 +1,7 @@
-import { parseRetryAfterMs } from 'download-helper/api-session';
 import type { FileSystemFileHandle } from 'download-helper/download-helper';
 import type { DiagFields, DiagWord } from '../diagnostics-record';
 import type { DiagRun } from './diagnostics';
 import type { MediaTransfer } from './media-stream';
-
-/** `Retry-After` を秒数にする。ヘッダーが無ければ null */
-export function retryAfterSeconds(value: string | null): number | null | 'unreadable' {
-  if (value === null) return null;
-  const ms = parseRetryAfterMs(value, Date.now());
-  return ms === undefined ? 'unreadable' : ms / 1000;
-}
 
 /** メディアのホスト名には creator の ID が入りうるので、区分にする */
 function hostWord(url: string): DiagWord {
@@ -28,7 +20,7 @@ export type MediaAttemptTrace = {
   /** 要求の前の待機を終えて、取得を始めるときに呼ぶ。返した値に取得の経過を書き込んでもらう */
   readonly startTransfer: () => MediaTransfer;
   /** 試行の終わり。2 回目からは何もしない */
-  readonly finish: (result: { readonly status: number; readonly retryAfter: string | null } | null) => void;
+  readonly finish: (result: { readonly status: number } | null) => void;
 };
 
 /** メディア 1 件の記録。`beginAttempt` は、要求の前の待機を始めるときに呼ぶ */
@@ -127,7 +119,7 @@ export class ZipTrace {
               stage: 'head',
               reason: 'aborted',
               status: 0,
-              retryAfter: null,
+              retryAfterSec: null,
               headMs: 0,
               bodyMs: 0,
               bytes: 0,
@@ -147,7 +139,7 @@ export class ZipTrace {
               host,
               // 中断した取得には結果が無いが、応答ヘッダーは受け取っていることがある
               status: result?.status ?? (transfer?.status || null),
-              retryAfterSec: retryAfterSeconds((result ?? transfer)?.retryAfter ?? null),
+              retryAfterSec: transfer?.retryAfterSec ?? null,
               waitMs: waitMs ?? performance.now() - beganAt,
               reason: result === null ? 'aborted' : (transfer?.reason ?? 'other'),
               headMs: transfer?.headMs ?? null,
@@ -162,12 +154,21 @@ export class ZipTrace {
     };
   }
 
-  /** ZIP の生成が終わったとき (失敗を含む) の合計。この後は保存履歴を書く */
-  finish(error?: unknown): void {
-    if (error !== undefined) this.run.fail(this.stage, error);
-    this.run.record('zip', { stage: this.stage, ms: performance.now() - this.startedAt, ...this.totals() });
-    if (error === undefined) this.stage = 'history';
+  /** ZIP の生成が終わったとき。最後まで書いたなら、この後は保存履歴を書く */
+  finish(aborted: boolean): void {
+    this.recordTotals();
+    if (!aborted) this.stage = 'history';
     this.run.flush();
+  }
+
+  fail(error: unknown): void {
+    this.run.fail(this.stage, error);
+    this.recordTotals();
+    this.run.flush();
+  }
+
+  private recordTotals(): void {
+    this.run.record('zip', { stage: this.stage, ms: performance.now() - this.startedAt, ...this.totals() });
   }
 
   private totals(): DiagFields {

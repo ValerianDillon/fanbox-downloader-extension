@@ -1,3 +1,4 @@
+import { parseRetryAfterMs } from 'download-helper/api-session';
 import {
   DIAG_SESSION_KEY,
   DIAG_UNIT_MAX_BYTES,
@@ -31,14 +32,25 @@ const MAX_STACK_FRAMES = 8;
 /** 終わっていない処理の状態。`key` が変わったら、件数や時間を待たずに次の送信で残す */
 export type DiagSnapshot = { readonly key: string; readonly fields: DiagFields };
 
+/** `Retry-After` を秒数にする。ヘッダーが無ければ null */
+export function retryAfterSeconds(value: string | null): number | null | 'unreadable' {
+  if (value === null) return null;
+  const ms = parseRetryAfterMs(value, Date.now());
+  return ms === undefined ? 'unreadable' : ms / 1000;
+}
+
 /** 例外の種類と、スタックトレースの位置だけを取り出す。メッセージは自由文なので使わない */
 export function describeError(error: unknown): DiagFields {
   let root = error;
   while (root instanceof Error && root.cause instanceof Error) root = root.cause;
   const nameOf = (value: unknown) => toDiagWord(value instanceof Error ? value.name : '');
   const stack = root instanceof Error && typeof root.stack === 'string' ? root.stack : '';
+  // スタックトレースはメッセージで始まる。改行を含むメッセージの一部を、位置として読まない
+  const message = root instanceof Error ? root.message : '';
+  const messageAt = stack.indexOf(message);
+  const trace = messageAt === -1 ? '' : stack.slice(messageAt + message.length);
   const frames: DiagValue[] = [];
-  for (const line of stack.split('\n')) {
+  for (const line of trace.split('\n')) {
     const match = /^\s+at .*chrome-extension:\/\/\w+\/(content|service-worker)\.js:(\d+):(\d+)\)?$/.exec(line);
     if (!match) continue;
     frames.push([toDiagWord(`${match[1]}.js`), Number(match[2]), Number(match[3])]);

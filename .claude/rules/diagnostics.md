@@ -21,6 +21,7 @@ paths:
 
 メディアのホスト名は、投稿の応答に書かれた URL から来る外部の文字列なので、3 つの区分にする。
 スタックトレースは、拡張のファイル名と行と列だけを残す。
+先頭のメッセージは改行を含みうるので、切り離してから読む。
 行と列は、同じビルドの出力と突き合わせないと読めないので、出力のハッシュ (`scripts/lib/build-id.ts`) を単位に添える。
 
 ## 世代
@@ -43,7 +44,8 @@ content script は実行を始めたときの世代に実行を結び付け、se
 
 履歴を書いた後の全体が容量に近づくなら、書く前に診断ログを世代のキーごと消す。
 記録はオフになる。
-容量は `estimateEntryBytes` で見積もる。Chrome の JSON は `JSON.stringify` より長くなるので、少なめに見積もらないことを `e2e/diagnostics.spec.ts` で `getBytesInUse` と比べる。
+容量は `estimateChromeBytes` で見積もる。Chrome の JSON は `JSON.stringify` より長くなるので、少なめに見積もらないことを `e2e/diagnostics.spec.ts` で `getBytesInUse` と比べる。
+履歴を破棄する判断には、この見積もりを使わない。同じ予算でも残せる履歴が減るためである。
 `set` が失敗してから消してやり直す形は採らない。
 content script は履歴の応答を 35 秒で待つのをやめるので、失敗と再試行の時間をその中に足さないためである。
 

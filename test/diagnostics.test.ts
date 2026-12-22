@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { Diagnostics, describeError } from '../src/content/diagnostics';
+import { Diagnostics, describeError, retryAfterSeconds } from '../src/content/diagnostics';
 import { ApiSession } from '../src/content/fanbox/api';
 import { fetchMediaViaPort, type MediaTransfer } from '../src/content/media-stream';
 import { ZipTrace } from '../src/content/zip-trace';
@@ -10,7 +10,7 @@ import {
   type DiagUnit,
   diagUnitKey,
 } from '../src/diagnostics-record';
-import { estimateEntryBytes } from '../src/history-record';
+import { estimateChromeBytes } from '../src/history-record';
 import { fakeConnect, type Script, simpleResponder } from './fake-media-port';
 
 const SESSION_A = '00000000-0000-4000-8000-00000000000a';
@@ -168,7 +168,7 @@ describe('診断ログの記録 (Issue #78)', () => {
     for (let i = 0; i < 150; i++) run.record('media', { n: i, ...wide });
     run.end('ok');
     expect(units.length).toBeGreaterThan(1);
-    for (const unit of units) expect(estimateEntryBytes(diagUnitKey(unit), unit)).toBeLessThan(DIAG_UNIT_MAX_BYTES);
+    for (const unit of units) expect(estimateChromeBytes(diagUnitKey(unit), unit)).toBeLessThan(DIAG_UNIT_MAX_BYTES);
     expect(new Set(units.map((unit) => unit.seq)).size).toBe(units.length);
     expect(events().filter((event) => event.type === 'media')).toHaveLength(150);
   });
@@ -176,9 +176,13 @@ describe('診断ログの記録 (Issue #78)', () => {
   test('段階が終わったら、実行の途中でも送る', async () => {
     const diagnostics = await start();
     const run = diagnostics.startRun('zip', {});
-    new ZipTrace(run).finish();
+    new ZipTrace(run).finish(false);
     expect(events().map((event) => event.type)).toEqual(['start', 'zip']);
     expect(units[0].active).toMatchObject([{ run: 1, stage: 'history' }]);
+    // 途中で終えた ZIP では、保存履歴を書かない
+    const aborted = diagnostics.startRun('zip', {});
+    new ZipTrace(aborted).finish(true);
+    expect(aborted.snapshot()?.fields.stage).toBe('create');
   });
 
   test('保存先の作成か確定に失敗しても、かかった時間を残す', async () => {
@@ -241,6 +245,14 @@ describe('診断ログの記録 (Issue #78)', () => {
       ],
     });
     expect(describeError(new DOMException('secret', 'NotFoundError')).error).toBe('NotFoundError');
+    const forged = '\n    at x (chrome-extension://abcdefgh/content.js:20261222:7)\n';
+    const real = '\n    at chrome-extension://abcdefgh/content.js:1:2';
+    // bun の stack は Chrome と形が違うので、Chrome の形で入れる
+    const chromeError = (message: string) => Object.assign(new Error(message), { stack: `Error: ${message}${real}` });
+    expect(describeError(chromeError(`secret${forged}`)).frames).toEqual([['content.js', 1, 2]]);
+    // 作った後でメッセージが変わると、stack の中の境目が分からない
+    const renamed = Object.assign(chromeError(`secret${forged}`), { message: 'changed' });
+    expect(describeError(renamed).frames).toEqual([]);
     expect(describeError('secret')).toEqual({ error: 'other', cause: undefined, frames: [] });
   });
 
@@ -283,7 +295,7 @@ describe('診断ログの記録 (Issue #78)', () => {
       stage: 'head',
       reason: 'aborted',
       status: 0,
-      retryAfter: null,
+      retryAfterSec: null,
       headMs: 0,
       bodyMs: 0,
       bytes: 0,
@@ -334,12 +346,19 @@ describe('診断ログの記録 (Issue #78)', () => {
       expect(resumed.transfer.resumes).toBe(1);
       expect(resumed.transfer.headMs).toBeGreaterThanOrEqual(15);
       const abort = new AbortController();
+      const now = Date.now;
       const aborted = await fetchWith((_request, server) => {
-        server.send({ ...head(3), retryAfter: '1' });
+        // 日付の Retry-After は、受け取った時刻から数える
+        server.send({ ...head(3), retryAfter: new Date(Date.now() + 10_000).toUTCString() });
         server.send({ type: 'chunk', data: btoa('ab') });
-        origSetTimeout(() => abort.abort(), 5);
+        origSetTimeout(() => {
+          Date.now = () => now() + 15_000;
+          abort.abort();
+        }, 5);
       }, abort.signal);
-      expect(aborted.transfer).toMatchObject({ reason: 'aborted', status: 200, retryAfter: '1', bytes: 2 });
+      Date.now = now;
+      expect(aborted.transfer).toMatchObject({ reason: 'aborted', status: 200, bytes: 2 });
+      expect(aborted.transfer.retryAfterSec).toBeGreaterThan(8);
     });
 
     test('1 件ごとに番号と試行と区分を残し、途中の状態からは取得中のものが分かる', async () => {
@@ -348,16 +367,20 @@ describe('診断ログの記録 (Issue #78)', () => {
       const trace = new ZipTrace(run);
       const first = trace.media(url, 'cover').beginAttempt(0);
       const second = trace.media('https://downloads.fanbox.cc/secret', 'file').beginAttempt(0);
-      Object.assign(first.startTransfer(), { reason: 'http', headMs: 5 });
-      first.finish({ status: 429, retryAfter: 'secret-value' });
+      Object.assign(first.startTransfer(), {
+        reason: 'http',
+        headMs: 5,
+        retryAfterSec: retryAfterSeconds('secret-value'),
+      });
+      first.finish({ status: 429 });
       expect(run.snapshot()?.fields).toMatchObject({ stage: 'create', media: [{ n: 1, stage: 'waiting' }] });
       const transfer = second.startTransfer();
       transfer.status = 200;
-      transfer.retryAfter = '1';
+      transfer.retryAfterSec = 1;
       transfer.relayMs = 3;
       expect(run.snapshot()?.fields).toMatchObject({ media: [{ n: 1, stage: 'head' }] });
       second.finish(null);
-      second.finish({ status: 200, retryAfter: null });
+      second.finish({ status: 200 });
       run.end('ok');
       const media = events().filter((event) => event.type === 'media');
       expect(media).toHaveLength(2);

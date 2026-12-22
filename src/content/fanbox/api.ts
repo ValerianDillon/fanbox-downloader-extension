@@ -17,9 +17,8 @@ import type {
   TagsResponse,
 } from 'download-helper/fanbox-collector';
 import { type DiagFields, toDiagWord } from '../../diagnostics-record';
-import { type DiagRun, NO_DIAG_RUN } from '../diagnostics';
+import { type DiagRun, NO_DIAG_RUN, retryAfterSeconds } from '../diagnostics';
 import { sendMessageAbortable } from '../messaging';
-import { retryAfterSeconds } from '../zip-trace';
 
 // レート制御そのものは共有層が持つが、利用側は FANBOX の取得口ごしに扱うので再 export する
 export { HttpError, RateLimitExhaustedError, ResponseParseError, TransportExhaustedError };

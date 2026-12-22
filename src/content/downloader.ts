@@ -434,10 +434,10 @@ export async function downloadAsZip(
         ? (url, name, context) => trace.waitForFetch(() => fetchInOrder(url, name, context))
         : fetchInOrder,
     });
-    trace?.finish();
+    trace?.finish(zip.aborted);
     return { zip, attempts };
   } catch (e) {
-    trace?.finish(e);
+    trace?.fail(e);
     const discarded = await discardEmptySaveFile(handle);
     if (discarded === 'none') throw e;
     const note = discarded === 'removed' ? EMPTY_FILE_REMOVED_MESSAGE : EMPTY_FILE_LEFT_MESSAGE;

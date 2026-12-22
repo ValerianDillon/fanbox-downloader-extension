@@ -7,6 +7,7 @@ import {
   decodeCreatorHistory,
   decodeCreatorHistoryUpdate,
   decodeHistoryMessage,
+  estimateChromeBytes,
   estimateEntryBytes,
   HISTORY_SCHEMA_VERSION,
   type HistoryAsset,
@@ -1469,9 +1470,9 @@ describe('履歴容量の見積もり', () => {
   });
 
   test('Chrome の JSON で長くなる文字と整数の分を足す (容量を少なく見積もると、書き込みが失敗するため)。', () => {
-    expect(estimateEntryBytes('', '<')).toBe('"\\u003C"'.length);
-    expect(estimateEntryBytes('', '\u2028')).toBe('"\\u2028"'.length);
-    expect(estimateEntryBytes('', { a: 1797939498934, b: [-1797939498934, 1797939498935], c: 12 })).toBe(
+    expect(estimateChromeBytes('', '<')).toBe('"\\u003C"'.length);
+    expect(estimateChromeBytes('', '\u2028')).toBe('"\\u2028"'.length);
+    expect(estimateChromeBytes('', { a: 1797939498934, b: [-1797939498934, 1797939498935], c: 12 })).toBe(
       '{"a":1.797939498934e+12,"b":[-1.797939498934e+12,1.797939498935e+12],"c":12}'.length,
     );
   });

@@ -7,7 +7,7 @@ import {
   type DiagUnit,
   diagUnitKey,
 } from '../diagnostics-record';
-import { estimateEntryBytes } from '../history-record';
+import { estimateChromeBytes } from '../history-record';
 import type { HistoryStorageArea } from './history-store';
 import { StorageQueue } from './storage-queue';
 
@@ -111,7 +111,7 @@ export class DiagnosticsStore {
     this.index = new Map(
       units.map(([key, value]) => [
         key,
-        { at: (value as Partial<DiagUnit> | null)?.at ?? 0, bytes: estimateEntryBytes(key, value) },
+        { at: (value as Partial<DiagUnit> | null)?.at ?? 0, bytes: estimateChromeBytes(key, value) },
       ]),
     );
     return this.index;
@@ -120,7 +120,7 @@ export class DiagnosticsStore {
   private async write(unit: DiagUnit): Promise<void> {
     if ((await this.session()) !== unit.session) return;
     const key = diagUnitKey(unit);
-    const bytes = estimateEntryBytes(key, unit);
+    const bytes = estimateChromeBytes(key, unit);
     if (bytes > DIAG_UNIT_MAX_BYTES) return;
     const index = await this.load();
     const evicted: string[] = [];

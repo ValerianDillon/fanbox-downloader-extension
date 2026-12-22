@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Page, test } from '@playwright/test';
-import { estimateEntryBytes } from '../src/history-record';
+import { estimateChromeBytes } from '../src/history-record';
 import {
   CREATOR_ID,
   CREATOR_PAGE_URL,
@@ -134,7 +134,7 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       await chrome.storage.local.remove('probe');
       return { stored, inUse };
     });
-    const estimated = Object.entries(stored).reduce((sum, [key, value]) => sum + estimateEntryBytes(key, value), 0);
+    const estimated = Object.entries(stored).reduce((sum, [key, value]) => sum + estimateChromeBytes(key, value), 0);
     expect(estimated).toBeGreaterThanOrEqual(inUse);
     expect(estimated).toBeLessThan(inUse * 1.01);
 
@@ -285,6 +285,39 @@ test('4 タブが書き続けて容量が足りなくなっても、診断ログ
     const keys = await serviceWorker.evaluate(async () => Object.keys(await chrome.storage.local.get(null)));
     expect(keys).toContain('fbdlHistory:large');
     expect(keys.filter((key) => key.startsWith('fbdlDiag'))).toEqual([]);
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('収集が失敗したら、書き出した記録から失敗した段階と位置が分かる (Issue #78)', async () => {
+  const responses = { ...JSON_RESPONSES };
+  const session = await launchAndStartCollecting(responses, 'diagnostics-failure');
+  const { page, overlay } = session;
+  try {
+    page.on('dialog', (dialog) => void dialog.accept());
+    await openPanel(page);
+    await overlay.locator('#diagnostics-enabled').click();
+    await expect(overlay.locator('#diagnostics-enabled')).toBeChecked();
+    responses[LIST_PAGE_URL] = { body: { secret: 'secret' } };
+    await overlay.getByRole('button', { name: '投稿を収集' }).click();
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'complete' });
+
+    await openPanel(page);
+    await expect(overlay.locator('#diagnostics-export')).toBeEnabled();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      overlay.locator('#diagnostics-export').click(),
+    ]);
+    const text = await readFile(await download.path(), 'utf-8');
+    const events = (JSON.parse(text) as Exported).units.flatMap((unit) => unit.events);
+    const error = events.find((event) => event.type === 'error');
+    expect(error).toMatchObject({ run: 1, stage: 'collecting' });
+    expect(error?.frames).toContainEqual(['content.js', expect.any(Number), expect.any(Number)]);
+    expect(events.find((event) => event.type === 'end')).toMatchObject({ run: 1, result: 'failed' });
+    expect(text).not.toContain('secret');
   } finally {
     await closeSession(session);
   }

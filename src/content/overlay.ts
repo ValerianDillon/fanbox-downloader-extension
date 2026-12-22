@@ -518,14 +518,12 @@ export class OverlayController {
   private pageType: PageType = null;
   /** 診断ログの操作の番号。遅れて届いた応答で、新しい表示を戻さない */
   private diagnosticsRequest = 0;
-  /** 利用者の操作の応答を待っている数。待つ間は、変更の通知で描き直さない (操作の失敗の表示を捨てないため) */
-  private diagnosticsPending = 0;
+  /** 利用者の最後の操作が失敗した理由。次の操作が終わるか、設定画面を開き直すまで表示する */
+  private diagnosticsError: string | null = null;
 
   constructor(hostEl: HTMLElement) {
     // ほかのタブで切り替えたときも、開いている設定画面の表示を合わせる
-    diagnostics.setOnChange(() => {
-      if (this.diagnosticsPending === 0) void this.requestDiagnostics({ type: 'diagStatus' });
-    });
+    diagnostics.setOnChange(() => void this.requestDiagnostics({ type: 'diagStatus' }));
     this.shadowRoot = hostEl.attachShadow({ mode: SHADOW_ROOT_MODE });
     const style = document.createElement('style');
     style.textContent = css;
@@ -790,6 +788,7 @@ export class OverlayController {
     diagnosticsSection.id = 'diagnostics';
     diagnosticsSection.className = 'diagnostics-section';
     this.panelEl.appendChild(diagnosticsSection);
+    this.diagnosticsError = null;
     this.renderDiagnostics(null);
     void this.requestDiagnostics({ type: 'diagStatus' });
 
@@ -988,29 +987,27 @@ export class OverlayController {
     if (focusedId) this.shadowRoot.getElementById(focusedId)?.focus();
   }
 
-  /** 診断ログの操作を service worker に頼み、応答に合わせて欄を描き直す */
+  /** 診断ログの操作を service worker に頼み、終わった後の状態で欄を描き直す */
   private async requestDiagnostics(message: DiagMessage) {
     if (!this.shadowRoot.getElementById('diagnostics')) return;
+    if (message.type !== 'diagStatus') {
+      const response = await diagnostics.request(message);
+      if (response.ok && response.units) {
+        downloadJson(`fanbox-diagnostics-${formatFileTimestamp(new Date())}.json`, {
+          format: 1,
+          exportedAt: Date.now(),
+          units: response.units,
+        });
+      }
+      this.diagnosticsError = response.ok ? null : response.error;
+    }
+    // 操作の応答の状態は使わない。応答を待つ間に、ほかのタブが変えていることがある
     const request = ++this.diagnosticsRequest;
-    if (message.type !== 'diagStatus') this.diagnosticsPending++;
-    let response = await diagnostics.request(message);
-    if (response.ok && response.units) {
-      downloadJson(`fanbox-diagnostics-${formatFileTimestamp(new Date())}.json`, {
-        format: 1,
-        exportedAt: Date.now(),
-        units: response.units,
-      });
-    }
-    let errorMessage = response.ok ? null : response.error;
-    // 状態を返さない操作 (書き出し) と失敗の後は、今の状態を読み直す
-    if (!response.ok || !response.status) {
-      response = await diagnostics.request({ type: 'diagStatus' });
-      if (!response.ok) errorMessage ??= response.error;
-    }
-    if (message.type !== 'diagStatus') this.diagnosticsPending--;
+    const response = await diagnostics.request({ type: 'diagStatus' });
     // 後から始めた要求の応答のほうが新しい
     if (request !== this.diagnosticsRequest) return;
-    this.renderDiagnostics(response.ok ? (response.status ?? null) : null, errorMessage);
+    if (response.ok) this.renderDiagnostics(response.status ?? null, this.diagnosticsError);
+    else this.renderDiagnostics(null, this.diagnosticsError ?? response.error);
   }
 
   /** 投稿情報ファイルを検証して、通信せず通常の review へ復元する。 */

@@ -6,7 +6,7 @@ import {
   type DiagUnit,
   diagUnitKey,
 } from '../../src/diagnostics-record';
-import { estimateEntryBytes, historyKeyFor } from '../../src/history-record';
+import { estimateChromeBytes, historyKeyFor } from '../../src/history-record';
 import { DiagnosticsStore } from '../../src/service-worker/diagnostics-store';
 import { handleDiagMessage, removeLegacyMediaAttempts } from '../../src/service-worker/handlers';
 import { type HistoryStorageArea, HistoryStore } from '../../src/service-worker/history-store';
@@ -28,6 +28,14 @@ function makeUnit(session: string, seq: number, eventCount = 1): DiagUnit {
     events: Array.from({ length: eventCount }, (_, i) => ({ at: i, run: 1, type: 'api' as const })),
     active: [],
   };
+}
+
+/** Chrome が書く JSON を組み立てて数える。実装の見積もりが少なければ、上限か容量を超える */
+function chromeBytes(key: string, value: unknown): number {
+  const json = JSON.stringify(value)
+    .replaceAll('<', '\\u003C')
+    .replace(/(?<=[:,[])\d{10,}(?=[,}\]])/g, (digits) => Number(digits).toExponential());
+  return new TextEncoder().encode(key + json).length;
 }
 
 describe('診断ログの保存 (Issue #78)', () => {
@@ -96,7 +104,7 @@ describe('診断ログの保存 (Issue #78)', () => {
 
   test('全体の上限を超える前に古い単位を消し、service worker が再起動しても上限を守る', async () => {
     await store.setEnabled(true);
-    const bytes = estimateEntryBytes(diagUnitKey(makeUnit(session(), 0)), makeUnit(session(), 0));
+    const bytes = estimateChromeBytes(diagUnitKey(makeUnit(session(), 0)), makeUnit(session(), 0));
     const max = bytes * 3;
     const area = createFakeLocalStorage(backing);
     let peak = 0;
@@ -106,7 +114,7 @@ describe('診断ログの保存 (Issue #78)', () => {
         await area.set(items);
         peak = Math.max(
           peak,
-          unitKeys().reduce((sum, key) => sum + estimateEntryBytes(key, backing.get(key)), 0),
+          unitKeys().reduce((sum, key) => sum + chromeBytes(key, backing.get(key)), 0),
         );
       },
     };
@@ -120,7 +128,7 @@ describe('診断ログの保存 (Issue #78)', () => {
   test('届いた順によらず、作った時刻の古い単位から消す', async () => {
     await store.setEnabled(true);
     const unit = (at: number) => ({ ...makeUnit(session(), at), at });
-    const bytes = estimateEntryBytes(diagUnitKey(unit(1000)), unit(1000));
+    const bytes = estimateChromeBytes(diagUnitKey(unit(1000)), unit(1000));
     for (const restart of [false, true]) {
       for (const key of unitKeys()) backing.delete(key);
       const area = createFakeLocalStorage(backing);
@@ -217,7 +225,7 @@ describe('保存履歴の優先 (Issue #78)', () => {
       ...area,
       set: async (items: Record<string, unknown>) => {
         const after = Object.entries({ ...Object.fromEntries(backing), ...items });
-        const total = after.reduce((sum, [key, value]) => sum + estimateEntryBytes(key, value), 0);
+        const total = after.reduce((sum, [key, value]) => sum + chromeBytes(key, value), 0);
         if (total > quota) throw new Error('QUOTA_BYTES quota exceeded');
         await area.set(items);
       },

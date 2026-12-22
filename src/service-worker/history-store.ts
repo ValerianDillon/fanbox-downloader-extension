@@ -4,6 +4,7 @@ import {
   type CreatorHistoryUpdate,
   creatorIdFromHistoryKey,
   decodeCreatorHistory,
+  estimateChromeBytes,
   estimateEntryBytes,
   HISTORY_BUDGET_BYTES,
   HISTORY_KEY_PREFIX,
@@ -109,7 +110,7 @@ export class HistoryStore {
     const diagKeys = Object.keys(all).filter(isDiagKey);
     if (diagKeys.length === 0) return;
     let total = 0;
-    for (const [key, value] of Object.entries({ ...all, ...items })) total += estimateEntryBytes(key, value);
+    for (const [key, value] of Object.entries({ ...all, ...items })) total += estimateChromeBytes(key, value);
     if (total <= this.quotaBytes * QUOTA_SAFE_RATIO) return;
     try {
       await this.area.remove(diagKeys);
