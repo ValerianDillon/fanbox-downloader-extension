@@ -107,18 +107,35 @@ const depsWith = (fetchImpl: MediaStreamDeps['fetch'], extra: Partial<MediaStrea
   ...extra,
 });
 
+/** 分割の境界を見るテストで使う chunk の大きさ。実サイズの本文を作ると、負荷の高い環境で時間切れになる */
+const SMALL_CHUNK_BYTES = 64;
+
+/** 実サイズのテストだけに付ける制限時間 (ミリ秒)。時間は成功の条件ではないので、負荷の高い CI でも届かない値にする */
+const REAL_SIZE_TIMEOUT_MS = 60_000;
+
+const chunkSizes = (messages: MediaStreamMessage[]) =>
+  messages.flatMap((m) => (m.type === 'chunk' ? [decode(m.data).length] : []));
+
+/** 条件が成り立つまで待つ。決まった時間だけ待つと、負荷の高い環境ではその間にタイマーが十分な回数動かない */
+async function waitUntil(condition: () => boolean): Promise<void> {
+  while (!condition()) await Bun.sleep(5);
+}
+
 describe('streamMedia', () => {
-  test('200: head → chunk (CHUNK_BYTES ごと) → end の順に送り、連結すると本文と一致する', async () => {
-    const body = bytesOf(CHUNK_BYTES * 2 + 1234);
+  test('200: head → chunk (chunkBytes ごと) → end の順に送り、連結すると本文と一致する', async () => {
+    const body = bytesOf(SMALL_CHUNK_BYTES * 2 + 12);
     const { port, messages } = fakePort();
     const seen: RequestInit[] = [];
     await streamMedia(
       port,
       { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
-      depsWith(async (_url, init) => {
-        seen.push(init);
-        return fakeResponse({ status: 200, headers: { 'Content-Length': String(body.length) }, body, pieces: 7 });
-      }),
+      depsWith(
+        async (_url, init) => {
+          seen.push(init);
+          return fakeResponse({ status: 200, headers: { 'Content-Length': String(body.length) }, body, pieces: 7 });
+        },
+        { chunkBytes: SMALL_CHUNK_BYTES },
+      ),
     );
     expect(messages[0]).toEqual({
       type: 'head',
@@ -131,14 +148,9 @@ describe('streamMedia', () => {
       lastModified: null,
       contentEncoding: null,
     });
-    const chunks = messages.filter((m) => m.type === 'chunk');
-    // 本文は CHUNK_BYTES × 2 + 端数なので、CHUNK_BYTES ちょうど × 2 + 端数の 3 メッセージに分かれる。
+    // 本文は chunkBytes × 2 + 端数なので、chunkBytes ちょうど × 2 + 端数の 3 メッセージに分かれる。
     // read() が返す断片の大きさ (ここでは 7 分割) には依存しない
-    expect(chunks.map((c) => (c.type === 'chunk' ? decode(c.data).length : -1))).toEqual([
-      CHUNK_BYTES,
-      CHUNK_BYTES,
-      1234,
-    ]);
+    expect(chunkSizes(messages)).toEqual([SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES, 12]);
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
     expect(concatChunks(messages)).toEqual(body);
     // credentials: include で fetch し、offset 0 では Range を付けない
@@ -146,25 +158,38 @@ describe('streamMedia', () => {
     expect((seen[0].headers as Record<string, string>).Range).toBeUndefined();
   });
 
-  test('1 回の read() が CHUNK_BYTES を大きく超える断片を返しても、1 メッセージは CHUNK_BYTES 以下に切って送る', async () => {
+  test('1 回の read() が chunkBytes を大きく超える断片を返しても、1 メッセージは chunkBytes 以下に切って送る', async () => {
     // ローカルのモックサーバや高速な回線では 1 回の read() で数十 MiB が返りうる。そのまま 1 メッセージに
     // 載せると base64 化後に runtime messaging の 64 MiB 上限に当たる (Issue #22 の再発)
-    const body = bytesOf(CHUNK_BYTES * 2 + CHUNK_BYTES / 2);
+    const body = bytesOf(SMALL_CHUNK_BYTES * 2 + SMALL_CHUNK_BYTES / 2);
     const { port, messages } = fakePort();
     await streamMedia(
       port,
       { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
-      depsWith(async () => fakeResponse({ status: 200, body, pieces: 1 })),
+      depsWith(async () => fakeResponse({ status: 200, body, pieces: 1 }), { chunkBytes: SMALL_CHUNK_BYTES }),
     );
-    const chunks = messages.filter((m) => m.type === 'chunk');
-    expect(chunks.map((c) => (c.type === 'chunk' ? decode(c.data).length : -1))).toEqual([
-      CHUNK_BYTES,
-      CHUNK_BYTES,
-      CHUNK_BYTES / 2,
-    ]);
+    expect(chunkSizes(messages)).toEqual([SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES / 2]);
     expect(concatChunks(messages)).toEqual(body);
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
   });
+
+  test(
+    'chunkBytes を渡さなければ、本番の CHUNK_BYTES で分割する',
+    async () => {
+      // 小さい値のテストは、本番で使う既定の大きさと、その大きさでの base64 への変換を通らない
+      const body = bytesOf(CHUNK_BYTES + 1);
+      const { port, messages } = fakePort();
+      await streamMedia(
+        port,
+        { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
+        depsWith(async () => fakeResponse({ status: 200, body })),
+      );
+      expect(chunkSizes(messages)).toEqual([CHUNK_BYTES, 1]);
+      expect(Buffer.compare(concatChunks(messages), body)).toBe(0);
+      expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
+    },
+    REAL_SIZE_TIMEOUT_MS,
+  );
 
   test('offset > 0 なら Range ヘッダを付け、206 の Content-Range を head に載せる', async () => {
     const body = bytesOf(100);
@@ -281,7 +306,7 @@ describe('streamMedia', () => {
   });
 
   test('content script 側が切断したら fetch を abort し、以後は何も送らない', async () => {
-    const body = bytesOf(CHUNK_BYTES * 3);
+    const body = bytesOf(SMALL_CHUNK_BYTES * 3);
     const { port, messages } = fakePort();
     let capturedSignal: AbortSignal | undefined;
     await streamMedia(
@@ -293,9 +318,10 @@ describe('streamMedia', () => {
           return fakeResponse({ status: 200, body, pieces: 3, signal: capturedSignal });
         },
         {
+          chunkBytes: SMALL_CHUNK_BYTES,
           // 最初の chunk を送ったところで content script が切断する
           onChunkSent: ({ sentBytes }) => {
-            if (sentBytes >= CHUNK_BYTES) queueMicrotask(() => port.disconnect());
+            if (sentBytes >= SMALL_CHUNK_BYTES) queueMicrotask(() => port.disconnect());
           },
         },
       ),
@@ -359,9 +385,8 @@ describe('streamMedia', () => {
         flushIntervalMs: 10,
       },
     );
-    await Bun.sleep(60);
-    // ヘッダが返る前から ping が届いている
-    expect(messages.filter((m) => m.type === 'ping').length).toBeGreaterThanOrEqual(2);
+    // ヘッダが返る前から ping が繰り返し届く (届かなければテストの制限時間で落ちる)
+    await waitUntil(() => messages.filter((m) => m.type === 'ping').length >= 2);
     expect(messages.some((m) => m.type === 'head')).toBe(false);
     releaseFetch(fakeResponse({ status: 200, headers: { 'Content-Length': '0' }, body: new Uint8Array() }));
     await done;
@@ -400,10 +425,9 @@ describe('streamMedia', () => {
       { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
       { fetch: async () => response, flushIntervalMs: 10 },
     );
-    await Bun.sleep(80);
     // 最初の 1000 bytes は実時間 flush で送られ、その後 pending が空の間は ping が届く
+    await waitUntil(() => messages.at(-1)?.type === 'ping' && messages.some((m) => m.type === 'chunk'));
     expect(messages.filter((m) => m.type === 'chunk').length).toBe(1);
-    expect(messages.filter((m) => m.type === 'ping').length).toBeGreaterThanOrEqual(1);
     release();
     await done;
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000 });
@@ -448,7 +472,7 @@ describe('streamMedia', () => {
       },
     );
     // read() がブロックしている間に、実時間タイマーで最初の 1000 バイトが flush されるのを待つ
-    await Bun.sleep(60);
+    await waitUntil(() => messages.some((m) => m.type === 'chunk'));
     expect(messages.filter((m) => m.type === 'chunk').length).toBe(1);
     expect((messages.find((m) => m.type === 'chunk') as { data: string }).data).toBe(
       btoa(String.fromCharCode(...first)),
