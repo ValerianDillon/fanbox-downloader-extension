@@ -58,6 +58,21 @@ export function createInitialSelection(
   return { postIds, extensions, includeCover: true, includeBody: true };
 }
 
+/** 投稿の選択を渡した投稿だけに置き換える。本文、カバー、拡張子の選択は変えない。 */
+export function selectOnlyPosts(selection: ReviewSelection, posts: readonly PostSummary[]): void {
+  selection.postIds.clear();
+  for (const post of posts) selection.postIds.add(post.postId);
+}
+
+/**
+ * FANBOX 上の投稿ページの URL。
+ *
+ * 投稿情報ファイルから読んだ ID も渡るので、パスの区切りやクエリとして解釈される文字を符号化する。
+ */
+export function postPageUrl(creatorId: string, postId: string): string {
+  return `https://www.fanbox.cc/@${encodeURIComponent(creatorId)}/posts/${encodeURIComponent(postId)}`;
+}
+
 /** 全投稿に存在する拡張子を残し、件数だけを現在選ばれている投稿から集計する。 */
 export function listExtensionOptions(
   posts: readonly PostSummary[],

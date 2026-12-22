@@ -314,6 +314,7 @@
 .review-post-title {
   flex: 1;
   overflow-wrap: anywhere;
+  color: inherit;
 }
 
 .review-post-meta {

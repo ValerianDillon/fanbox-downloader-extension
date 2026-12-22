@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import {
   CREATOR_ID,
+  CREATOR_PAGE_URL,
   EXPECTED_FETCHED_URLS,
   EXPECTED_ZIP_ENTRIES,
   LIST_PAGE_RESPONSE,
@@ -318,6 +319,67 @@ test('review で外した投稿とカバーは ZIP にも取得要求にも現�
         'testcreator/バナナ [1002]/002.pdf',
       ].sort(),
     );
+
+    expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
+  } finally {
+    await context.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Issue #76: 投稿の選択を絞り込みの結果だけに置き換える操作と、元の投稿を開くリンク。
+ *
+ * リンクはチェックボックスの `<label>` の中にあるので、クリックが選択を変えないことは実ブラウザでしか確かめられない。
+ */
+test('検索結果の選択は足し、「検索結果だけを選択」は置き換える。タイトルは選択を変えずに投稿を開く (Issue #76)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'only-matched');
+  const { context, page, overlay, userDataDir, unexpectedRequests } = session;
+
+  try {
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'review' });
+
+    const search = overlay.locator('.review-search');
+    const selectMatched = overlay.locator('#review-select-matched');
+    const selectOnlyMatched = overlay.locator('#review-select-only-matched');
+    const row = (title: string) => overlay.locator('.review-post-list > li', { hasText: title });
+    const checkbox = (title: string) => row(title).locator('input[type="checkbox"]');
+
+    await expect(selectOnlyMatched).toBeDisabled();
+
+    // 足す操作は、一致しない投稿の選択を残す
+    await checkbox('バナナ').uncheck();
+    await search.fill('バナナ');
+    await expect(row('リンゴ')).toHaveCount(0);
+    await selectMatched.click();
+    await search.fill('');
+    await expect(checkbox('リンゴ')).toBeChecked();
+    await expect(checkbox('バナナ')).toBeChecked();
+
+    // 置き換える操作は、一致しない投稿を選択から外す
+    await search.fill('バナナ');
+    await expect(row('リンゴ')).toHaveCount(0);
+    await selectOnlyMatched.click();
+    await search.fill('');
+    await expect(checkbox('リンゴ')).not.toBeChecked();
+    await expect(checkbox('バナナ')).toBeChecked();
+
+    for (const [title, postId, checked] of [
+      ['リンゴ', '1001', false],
+      ['バナナ', '1002', true],
+    ] as const) {
+      const url = `https://www.fanbox.cc/@${CREATOR_ID}/posts/${postId}`;
+      await context.route(url, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '' }));
+      const opened = context.waitForEvent('page');
+      await row(title).locator('.review-post-title').click();
+      const postPage = await opened;
+      await postPage.waitForURL(url);
+      await postPage.close();
+      await expect(checkbox(title)).toBeChecked({ checked });
+    }
+    await expect(page).toHaveURL(CREATOR_PAGE_URL);
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
   } finally {
