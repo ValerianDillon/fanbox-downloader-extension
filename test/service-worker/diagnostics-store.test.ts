@@ -8,7 +8,7 @@ import {
 } from '../../src/diagnostics-record';
 import { estimateEntryBytes, historyKeyFor } from '../../src/history-record';
 import { DiagnosticsStore } from '../../src/service-worker/diagnostics-store';
-import { handleDiagMessage } from '../../src/service-worker/handlers';
+import { handleDiagMessage, removeLegacyMediaAttempts } from '../../src/service-worker/handlers';
 import { type HistoryStorageArea, HistoryStore } from '../../src/service-worker/history-store';
 import { StorageQueue } from '../../src/service-worker/storage-queue';
 import { createFakeLocalStorage } from './fake-storage';
@@ -89,7 +89,7 @@ describe('診断ログの保存 (Issue #78)', () => {
     await store.setEnabled(true);
     const old = session();
     await store.append(makeUnit(old, 0));
-    await expect(store.clear()).rejects.toThrow();
+    await expect(store.clear()).rejects.toThrow('service worker stopped');
     await new DiagnosticsStore(area).append(makeUnit(old, 1));
     expect(unitKeys()).toEqual([diagUnitKey(makeUnit(old, 0))]);
   });
@@ -117,6 +117,22 @@ describe('診断ログの保存 (Issue #78)', () => {
     expect(unitKeys()).toEqual([5, 6, 7].map((seq) => diagUnitKey(makeUnit('', seq))));
   });
 
+  test('届いた順によらず、作った時刻の古い単位から消す', async () => {
+    await store.setEnabled(true);
+    const unit = (at: number) => ({ ...makeUnit(session(), at), at });
+    const bytes = estimateEntryBytes(diagUnitKey(unit(1000)), unit(1000));
+    for (const restart of [false, true]) {
+      for (const key of unitKeys()) backing.delete(key);
+      const area = createFakeLocalStorage(backing);
+      store = new DiagnosticsStore(area, undefined, bytes * 2);
+      await store.append(unit(2000));
+      await store.append(unit(1000));
+      if (restart) store = new DiagnosticsStore(area, undefined, bytes * 2);
+      await store.append(unit(3000));
+      expect((await store.exportUnits()).map(({ at }) => at)).toEqual([2000, 3000]);
+    }
+  });
+
   test('1 単位の上限を超えるものは書かない', async () => {
     await store.setEnabled(true);
     await store.append(makeUnit(session(), 0, DIAG_UNIT_MAX_BYTES / 10));
@@ -129,6 +145,21 @@ describe('診断ログの保存 (Issue #78)', () => {
     // 先頭の 1 個は、届いた時点で書き始めている
     const kept = [0, 12, 13, 14, 15, 16, 17, 18, 19];
     expect(unitKeys()).toEqual(kept.map((seq) => diagUnitKey(makeUnit('', seq))));
+  });
+
+  test('同意なしに集めていた以前の試行記録だけを消す', async () => {
+    const original = (globalThis as { chrome?: unknown }).chrome;
+    backing.set('fbdlMediaAttempts', [{ host: 'downloads.fanbox.cc' }]);
+    backing.set(historyKeyFor('creator-1'), {});
+    // biome-ignore lint/suspicious/noExplicitAny: chrome global mock
+    (globalThis as any).chrome = { storage: { local: createFakeLocalStorage(backing) } };
+    try {
+      await removeLegacyMediaAttempts();
+    } finally {
+      // biome-ignore lint/suspicious/noExplicitAny: chrome global mock
+      (globalThis as any).chrome = original;
+    }
+    expect([...backing.keys()]).toEqual([historyKeyFor('creator-1')]);
   });
 
   test('世代やタブの形が違う要求は受け付けない', async () => {

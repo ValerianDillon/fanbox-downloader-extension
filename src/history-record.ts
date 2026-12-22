@@ -1016,12 +1016,21 @@ export function decodeCreatorHistory(value: unknown, expectedCreatorId: string):
 /**
  * 保存されている 1 エントリが占める容量の見積もり (UTF-8 バイト数)。
  *
- * `chrome.storage.local` の課金単位はキーと JSON 文字列の長さなので、それをそのまま数える。
+ * `chrome.storage.local` の課金単位はキーと JSON 文字列の長さである。Chrome の JSON は `JSON.stringify` と
+ * 次の点が違い、そのまま数えると足りなくなるので、違う分を足す。
+ * - `<` と U+2028、U+2029 を `\uXXXX` で書く
+ * - 32 ビットに収まらない整数 (epoch ms など) を `1.797939498934e+12` の形で書く
+ *
+ * 文字列の中に数字の並びがあるときなどは多めになる。少なめに見積もると、容量の判断を誤って書き込みが失敗する。
  * `getBytesInUse` を使わないのは、キーごとの内訳を得るには 1 キーずつ往復する必要があるためである。
- * 厳密な一致は要らない (上限に余裕を取ってある)。
  */
 export function estimateEntryBytes(key: string, value: unknown): number {
-  return new TextEncoder().encode(key + JSON.stringify(value ?? null)).length;
+  const json = JSON.stringify(value ?? null);
+  let extra = 0;
+  for (const [char] of json.matchAll(/[<\u2028\u2029]|(?<=[:,[])-?\d{10,}(?=[,}\]])/g)) {
+    extra += char === '\u2028' || char === '\u2029' ? 3 : 5;
+  }
+  return new TextEncoder().encode(key + json).length + extra;
 }
 
 /**

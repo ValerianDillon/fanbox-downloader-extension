@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Page, test } from '@playwright/test';
+import { estimateEntryBytes } from '../src/history-record';
 import {
   CREATOR_ID,
   CREATOR_PAGE_URL,
@@ -107,6 +108,9 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       ['apply', 'ok'],
       ['apply', 'ok'],
     ]);
+    // 収集の終わりに送るので、履歴の応答を待つ間に閉じても API の記録は残る
+    const collected = exported.units.find((unit) => unit.events.some((event) => event.api === 'post.info'));
+    expect(collected?.events.some((event) => event.op === 'apply')).toBe(false);
     expect(of('stage').map((event) => event.stage)).toEqual(['picker', 'create', 'close']);
     expect(of('end').map((event) => event.result)).toEqual(['ok', 'ok']);
     const media = of('media');
@@ -118,6 +122,18 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
     }
     expect(of('zip')[0].writeBytes).toBeGreaterThan(0);
 
+    // 容量の見積もりは、Chrome が数えた値を下回らない
+    const { stored, inUse } = await serviceWorker.evaluate(async () => {
+      await chrome.storage.local.set({ probe: { title: '<b>\u2028あ</b>\n', at: 1797939498934 } });
+      const stored = await chrome.storage.local.get(null);
+      const inUse = await chrome.storage.local.getBytesInUse(null);
+      await chrome.storage.local.remove('probe');
+      return { stored, inUse };
+    });
+    const estimated = Object.entries(stored).reduce((sum, [key, value]) => sum + estimateEntryBytes(key, value), 0);
+    expect(estimated).toBeGreaterThanOrEqual(inUse);
+    expect(estimated).toBeLessThan(inUse * 1.01);
+
     // 名前や URL を含まない
     for (const secret of [CREATOR_ID, POST_A_FULL.id, POST_A_FULL.title, 'http', '.zip', '.png', '.jpg']) {
       expect(text, `${secret} が含まれている`).not.toContain(secret);
@@ -128,10 +144,21 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
     await expect(checkbox).toBeChecked();
     expect(await storedKeys()).toEqual(['fbdlDiagSession']);
 
+    // 世代のキーを消し終えるまでは、オフと表示しない
+    await serviceWorker.evaluate(() => {
+      const area = chrome.storage.local;
+      const remove = area.remove.bind(area);
+      area.remove = (async (keys: string | string[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await remove(keys);
+      }) as typeof area.remove;
+    });
     await checkbox.click();
+    await expect(checkbox).toBeDisabled();
+    expect(await checkbox.isChecked()).toBe(true);
     await expect(checkbox).not.toBeChecked();
-    await expect(checkbox).toBeEnabled();
     expect(await storedKeys()).toEqual([]);
+    await expect(checkbox).toBeEnabled();
   } finally {
     await closeSession(session);
   }
@@ -153,7 +180,17 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
     await expect(otherOverlay.locator('#diagnostics-enabled')).toBeChecked();
     // 2 投稿の収集に数秒かかる間隔にして、途中でオフにする
     await otherOverlay.locator('.setting-row input[type="number"]').nth(1).fill('1000');
+    await expect(overlay.locator('#diagnostics-export')).toBeDisabled();
     await otherOverlay.getByRole('button', { name: '投稿を収集' }).click();
+    const third = await context.newPage();
+    await openPanel(third);
+    const thirdOverlay = third.locator('#fanbox-downloader-ext-overlay');
+
+    // ほかのタブで記録が増えると、開いたままの設定画面でも書き出せるようになる
+    await expect(overlay.locator('#diagnostics-export')).toBeEnabled({ timeout: 15_000 });
+    await overlay.locator('#diagnostics-clear').click();
+    await expect(overlay.locator('#diagnostics-export')).toBeDisabled();
+    await otherOverlay.getByRole('button', { name: '投稿を収集' }).waitFor({ state: 'detached' });
 
     await checkbox.click();
     await expect(checkbox).not.toBeChecked();
@@ -162,8 +199,8 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
       .toMatchObject({ overlayState: 'review' });
     const keys = await serviceWorker.evaluate(async () => Object.keys(await chrome.storage.local.get(null)));
     expect(keys.filter((key) => key.startsWith('fbdlDiag'))).toEqual([]);
-    await openPanel(other);
-    await expect(otherOverlay.locator('#diagnostics-enabled')).not.toBeChecked();
+    // 開いたままの設定画面の表示も変わる
+    await expect(thirdOverlay.locator('#diagnostics-enabled')).not.toBeChecked();
   } finally {
     await closeSession(session);
   }

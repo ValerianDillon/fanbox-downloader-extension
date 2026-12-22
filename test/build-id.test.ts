@@ -12,10 +12,12 @@ describe('ビルドのハッシュ', () => {
   });
 
   test('どちらの出力が変わっても値が変わる', () => {
-    expect(embedBuildId([outputs[0], 'changed();'])[0]).not.toBe(embedBuildId(outputs)[0]);
+    const idOf = (sources: string[]) => /"([0-9a-f]{12})"/.exec(embedBuildId(sources)[0])?.[1];
+    expect(idOf([outputs[0], 'changed();'])).not.toBe(idOf(outputs));
+    expect(idOf([`${outputs[0]}changed();`, outputs[1]])).not.toBe(idOf(outputs));
   });
 
   test('入れる場所が無ければ失敗する', () => {
-    expect(() => embedBuildId(['x'])).toThrow();
+    expect(() => embedBuildId(['x'])).toThrow('ハッシュを入れる場所');
   });
 });

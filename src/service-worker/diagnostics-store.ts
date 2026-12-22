@@ -22,10 +22,10 @@ const MAX_WAITING_UNITS = 8;
  */
 export class DiagnosticsStore {
   /**
-   * 保存済みの単位の大きさ (古い順)。service worker が起動してから最初に使うときに数える。
+   * 保存済みの単位。service worker が起動してから最初に使うときに数える。
    * 単位を足したり消したりするのはこのクラスと履歴の書き込みだけなので、起動している間はずれない。
    */
-  private index: Map<string, number> | null = null;
+  private index: Map<string, IndexEntry> | null = null;
   private readonly waiting: DiagUnit[] = [];
 
   constructor(
@@ -77,7 +77,7 @@ export class DiagnosticsStore {
   /** 保存済みの単位を古い順に返す */
   exportUnits(): Promise<DiagUnit[]> {
     return this.run(async () => {
-      const keys = [...(await this.load()).keys()];
+      const keys = oldestFirst(await this.load());
       const stored = await this.area.get(keys);
       return keys.flatMap((key) => (stored[key] ? [stored[key] as DiagUnit] : []));
     });
@@ -105,12 +105,15 @@ export class DiagnosticsStore {
     return typeof value === 'string' ? value : null;
   }
 
-  private async load(): Promise<Map<string, number>> {
+  private async load(): Promise<Map<string, IndexEntry>> {
     if (this.index) return this.index;
     const units = Object.entries(await this.area.get(null)).filter(([key]) => key.startsWith(DIAG_UNIT_PREFIX));
-    const at = (value: unknown) => (value as Partial<DiagUnit> | null)?.at ?? 0;
-    units.sort(([, a], [, b]) => at(a) - at(b));
-    this.index = new Map(units.map(([key, value]) => [key, estimateEntryBytes(key, value)]));
+    this.index = new Map(
+      units.map(([key, value]) => [
+        key,
+        { at: (value as Partial<DiagUnit> | null)?.at ?? 0, bytes: estimateEntryBytes(key, value) },
+      ]),
+    );
     return this.index;
   }
 
@@ -122,10 +125,12 @@ export class DiagnosticsStore {
     const index = await this.load();
     const evicted: string[] = [];
     let remaining = total(index) + bytes;
-    for (const [oldKey, oldBytes] of index) {
-      if (remaining <= this.totalMaxBytes) break;
-      evicted.push(oldKey);
-      remaining -= oldBytes;
+    if (remaining > this.totalMaxBytes) {
+      for (const oldKey of oldestFirst(index)) {
+        if (remaining <= this.totalMaxBytes) break;
+        evicted.push(oldKey);
+        remaining -= index.get(oldKey)?.bytes ?? 0;
+      }
     }
     // 書いてから消すと、間に service worker が止まったときに上限を超えたまま残る
     if (evicted.length > 0) {
@@ -133,12 +138,19 @@ export class DiagnosticsStore {
       for (const oldKey of evicted) index.delete(oldKey);
     }
     await this.area.set({ [key]: unit });
-    index.set(key, bytes);
+    index.set(key, { at: unit.at, bytes });
   }
 }
 
-function total(index: ReadonlyMap<string, number>): number {
+type IndexEntry = { readonly at: number; readonly bytes: number };
+
+function total(index: ReadonlyMap<string, IndexEntry>): number {
   let sum = 0;
-  for (const bytes of index.values()) sum += bytes;
+  for (const { bytes } of index.values()) sum += bytes;
   return sum;
+}
+
+/** 単位を作った時刻の順。届いた順にすると、service worker が再起動して数え直したときに順番が変わる */
+function oldestFirst(index: ReadonlyMap<string, IndexEntry>): string[] {
+  return [...index].sort(([, a], [, b]) => a.at - b.at).map(([key]) => key);
 }

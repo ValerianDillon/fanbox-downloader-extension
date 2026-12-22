@@ -71,8 +71,8 @@ export type MediaEndReason =
 export type MediaTransfer = {
   stage: 'head' | 'body';
   reason: MediaEndReason;
-  /** 要求を送ってから、最初の応答ヘッダーを受け取るまで */
-  headMs: number | null;
+  /** 要求を送ってから、応答ヘッダーを受け取るか、受け取れずに終わるまで。つなぎ直した取得では各接続の合計 */
+  headMs: number;
   /** 応答ヘッダーを受け取ってから終わるまで。つなぎ直した取得では各接続の合計 */
   bodyMs: number;
   /** 受け取った本文のバイト数。つなぎ直しで捨てた分も含む */
@@ -151,7 +151,7 @@ export async function fetchMediaViaPort(
         headAt = performance.now();
         if (!transfer) return;
         transfer.stage = 'body';
-        transfer.headMs ??= headAt - startedAt;
+        transfer.headMs += headAt - startedAt;
       },
       onRelayTime: (ms) => {
         if (transfer) transfer.relayMs = ms;
@@ -176,7 +176,9 @@ export async function fetchMediaViaPort(
       },
     });
     if (transfer) {
-      if (headAt !== null) transfer.bodyMs += performance.now() - headAt;
+      const endedAt = performance.now();
+      if (headAt === null) transfer.headMs += endedAt - startedAt;
+      else transfer.bodyMs += endedAt - headAt;
       transfer.reason = outcome.kind === 'transport' ? outcome.reason : outcome.kind;
     }
     switch (outcome.kind) {

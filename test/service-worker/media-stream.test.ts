@@ -155,7 +155,13 @@ describe('streamMedia', () => {
           seen.push(init);
           return fakeResponse({ status: 200, headers: { 'Content-Length': String(body.length) }, body, pieces: 7 });
         },
-        { chunkBytes: SMALL_CHUNK_BYTES },
+        {
+          chunkBytes: SMALL_CHUNK_BYTES,
+          // 送るたびに 5 ms かかることにする
+          onChunkSent: () => {
+            for (const until = performance.now() + 5; performance.now() < until; );
+          },
+        },
       ),
     );
     expect(messages[0]).toEqual({
@@ -173,6 +179,7 @@ describe('streamMedia', () => {
     // read() が返す断片の大きさ (ここでは 7 分割) には依存しない
     expect(chunkSizes(messages)).toEqual([SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES, 12]);
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length, relayMs: expect.any(Number) });
+    expect((messages[messages.length - 1] as { relayMs: number }).relayMs).toBeGreaterThanOrEqual(14);
     expect(concatChunks(messages)).toEqual(body);
     // credentials: include で fetch し、offset 0 では Range を付けない
     expect(seen[0].credentials).toBe('include');

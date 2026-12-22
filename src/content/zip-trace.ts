@@ -36,7 +36,8 @@ export type MediaTrace = { readonly beginAttempt: (attempt: number) => MediaAtte
 
 /** ZIP の 1 回の実行のうち、時間を要した工程の記録 (Issue #78) */
 export class ZipTrace {
-  private stage: 'create' | 'write' | 'close' = 'create';
+  private stage: 'create' | 'write' | 'close' | 'history' = 'create';
+  private readonly startedAt = performance.now();
   private fetchWaitMs = 0;
   private writeMs = 0;
   private writeBytes = 0;
@@ -116,7 +117,7 @@ export class ZipTrace {
             transfer = {
               stage: 'head',
               reason: 'aborted',
-              headMs: null,
+              headMs: 0,
               bodyMs: 0,
               bytes: 0,
               resumes: 0,
@@ -149,10 +150,12 @@ export class ZipTrace {
     };
   }
 
-  /** ZIP の生成が終わったとき (失敗を含む) の合計 */
+  /** ZIP の生成が終わったとき (失敗を含む) の合計。この後は保存履歴を書く */
   finish(error?: unknown): void {
     if (error !== undefined) this.run.fail(this.stage, error);
-    this.run.record('zip', { stage: this.stage, ...this.totals() });
+    this.run.record('zip', { stage: this.stage, ms: performance.now() - this.startedAt, ...this.totals() });
+    if (error === undefined) this.stage = 'history';
+    this.run.flush();
   }
 
   private totals(): DiagFields {

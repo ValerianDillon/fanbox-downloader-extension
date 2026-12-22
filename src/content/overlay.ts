@@ -923,6 +923,7 @@ export class OverlayController {
   private renderDiagnostics(status: DiagStatus | null, errorMessage: string | null = null) {
     const section = this.shadowRoot.getElementById('diagnostics');
     if (!section) return;
+    const focusedId = section.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement?.id : undefined;
     section.innerHTML = '';
 
     const label = document.createElement('label');
@@ -931,10 +932,12 @@ export class OverlayController {
     checkbox.id = 'diagnostics-enabled';
     checkbox.checked = status?.on ?? false;
     checkbox.disabled = status === null;
-    // 表示は service worker の応答を受けてから変える。クリックで先に変わった表示は、下の描き直しで揃う
-    checkbox.addEventListener('change', () => {
+    // 表示は service worker の応答を受けてから変える。先にオフと表示すると、
+    // その後に、書き込みを待っていた記録が残りうる
+    checkbox.addEventListener('click', (e) => {
+      e.preventDefault();
       checkbox.disabled = true;
-      void this.requestDiagnostics({ type: 'diagSetEnabled', on: checkbox.checked });
+      void this.requestDiagnostics({ type: 'diagSetEnabled', on: !status?.on });
     });
     label.appendChild(checkbox);
     label.appendChild(document.createTextNode('診断ログを記録する'));
@@ -977,6 +980,8 @@ export class OverlayController {
       error.textContent = `診断ログを操作できませんでした: ${errorMessage}`;
       section.appendChild(error);
     }
+    // ほかのタブの記録が増えるたびに描き直すので、キーボードで操作している位置を保つ
+    if (focusedId) this.shadowRoot.getElementById(focusedId)?.focus();
   }
 
   /** 診断ログの操作を service worker に頼み、応答に合わせて欄を描き直す */
@@ -1756,6 +1761,8 @@ export class OverlayController {
         false,
         run,
       );
+
+      run.flush();
 
       // 状態に触る前に現行かを見る (ZIP フェーズと同じ順序)
       if (!this.isCurrentCollect(signal)) return;

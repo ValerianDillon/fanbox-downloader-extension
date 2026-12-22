@@ -69,7 +69,7 @@ describe('診断ログの記録 (Issue #78)', () => {
     // biome-ignore lint/suspicious/noExplicitAny: timer mock
     const g = globalThis as any;
     g.setTimeout = (callback: () => void, ms: number) => {
-      if (ms < 5000) return origSetTimeout(callback, 0);
+      if (ms < 5000) return origSetTimeout(callback, Math.min(ms, 20));
       timers.set(--id, callback);
       return id;
     };
@@ -114,6 +114,12 @@ describe('診断ログの記録 (Issue #78)', () => {
 
     diagnostics.startRun('zip', {}).end('ok');
     expect(units.map((unit) => unit.session)).toEqual([SESSION_B]);
+    // たまっていた記録も、前の実行の情報も、新しい世代の単位に混ざらない
+    expect(events().map((event) => [event.run, event.type])).toEqual([
+      [2, 'start'],
+      [2, 'end'],
+    ]);
+    expect(Object.keys(units[0].runs)).toEqual(['2']);
   });
 
   test('一覧に無い文字列は、項目に渡されても区分に変わる', async () => {
@@ -167,6 +173,32 @@ describe('診断ログの記録 (Issue #78)', () => {
     expect(events().filter((event) => event.type === 'media')).toHaveLength(150);
   });
 
+  test('段階が終わったら、実行の途中でも送る', async () => {
+    const diagnostics = await start();
+    const run = diagnostics.startRun('zip', {});
+    new ZipTrace(run).finish();
+    expect(events().map((event) => event.type)).toEqual(['start', 'zip']);
+    expect(units[0].active).toMatchObject([{ run: 1, stage: 'history' }]);
+  });
+
+  test('送る準備に失敗しても、呼び出し元の処理を止めない', async () => {
+    const diagnostics = await start();
+    const original = crypto.randomUUID;
+    const warn = console.warn;
+    // HTTPS でないページには randomUUID が無い
+    crypto.randomUUID = undefined as never;
+    console.warn = () => {};
+    try {
+      const run = diagnostics.startRun('collect', {});
+      run.flush();
+      run.end('ok');
+    } finally {
+      crypto.randomUUID = original;
+      console.warn = warn;
+    }
+    expect(units).toEqual([]);
+  });
+
   test('例外は、種類と、拡張のファイルの行と列だけにする', () => {
     const error = new TypeError('secret');
     error.stack = [
@@ -216,6 +248,8 @@ describe('診断ログの記録 (Issue #78)', () => {
       ['tag.getFeatured', 200, null],
     ]);
     expect(requests[0].waitMs).toBe(0);
+    expect(requests[1].waitMs).toBeGreaterThanOrEqual(15);
+    expect(requests[2].waitMs).toBeGreaterThanOrEqual(15);
     expect(JSON.stringify(units)).not.toContain('secret');
   });
 
@@ -224,7 +258,7 @@ describe('診断ログの記録 (Issue #78)', () => {
     const newTransfer = (): MediaTransfer => ({
       stage: 'head',
       reason: 'aborted',
-      headMs: null,
+      headMs: 0,
       bodyMs: 0,
       bytes: 0,
       resumes: 0,
@@ -246,7 +280,6 @@ describe('診断ログの記録 (Issue #78)', () => {
       expect(http.transfer).toMatchObject({ reason: 'http', bytes: 0 });
       const network = await fetchWith(simpleResponder(() => ({ status: 0 })));
       expect(network.transfer.reason).toBe('network');
-      expect(network.transfer.headMs).toBeNull();
       const ok = await fetchWith((_request, server) => {
         server.send(head(3));
         server.send({ type: 'chunk', data: btoa('abc') });
@@ -262,6 +295,18 @@ describe('診断ログの記録 (Issue #78)', () => {
       expect(dropped.transfer.reason).toBe('disconnect');
       const stalled = await fetchWith((_request, server) => server.send(head(3)));
       expect(stalled.transfer).toMatchObject({ stage: 'body', reason: 'stall' });
+      // つなぎ直した後のヘッダー待ち (20 ms) も、所要時間に入る
+      let connections = 0;
+      const resumed = await fetchWith((_request, server) => {
+        connections++;
+        if (connections === 2) return;
+        server.send(head(3));
+        server.send({ type: 'chunk', data: btoa(connections === 1 ? 'a' : 'abc') });
+        if (connections === 1) server.drop();
+        else server.send({ type: 'end', bytes: 3, relayMs: 0 });
+      });
+      expect(resumed.transfer.resumes).toBe(1);
+      expect(resumed.transfer.headMs).toBeGreaterThanOrEqual(15);
       const abort = new AbortController();
       const aborted = await fetchWith(() => abort.abort(), abort.signal);
       expect(aborted.transfer.reason).toBe('aborted');

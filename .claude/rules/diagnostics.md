@@ -43,14 +43,15 @@ content script は実行を始めたときの世代に実行を結び付け、se
 
 履歴を書いた後の全体が容量に近づくなら、書く前に診断ログを世代のキーごと消す。
 記録はオフになる。
+容量は `estimateEntryBytes` で見積もる。Chrome の JSON は `JSON.stringify` より長くなるので、少なめに見積もらないことを `e2e/diagnostics.spec.ts` で `getBytesInUse` と比べる。
 `set` が失敗してから消してやり直す形は採らない。
 content script は履歴の応答を 35 秒で待つのをやめるので、失敗と再試行の時間をその中に足さないためである。
 
 ## 時間の読み方
 
 - API の `waitMs` は、レート制御の待機のうち待ち終えたものである。要求の順番待ちと、service worker の中の待ちは入らない
-- メディアの `waitMs` は、429 の cooldown と再試行の前の待機、`headMs` は要求から応答ヘッダーまで、`bodyMs` は本文を受け取り終えるまでの時間である。`bodyMs` には、ネットワークの受信と service worker の中継 (`relayMs`) の両方が入る
+- メディアの `waitMs` は、429 の cooldown と再試行の前の待機、`headMs` は要求から応答ヘッダーまで、`bodyMs` は本文を受け取り終えるまでの時間である。どちらも、つなぎ直した接続の分を足した合計である。`bodyMs` には、ネットワークの受信と service worker の中継 (`relayMs`) の両方が入る
 - ZIP の `fetchWaitMs` は、書き込む側が取得の結果を待った時間である。先に取得を終えたものは 0 に近い
-- ZIP の全体の時間から `fetchWaitMs`、`writeMs`、`close` の `ms` を引いた残りには、共有層が添付ごとに入れる 100 ms の待ち、CRC の計算、ZIP の末尾の組み立てが入る
+- ZIP の全体の時間 (`zip` の `ms`) から `fetchWaitMs`、`writeMs`、`close` の `ms` を引いた残りには、共有層が添付ごとに入れる 100 ms の待ち、CRC の計算、ZIP の末尾の組み立てが入る
 
 記録の取り出し方は `.agents/skills/extension-live-test/SKILL.md` にある。

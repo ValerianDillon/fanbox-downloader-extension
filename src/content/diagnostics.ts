@@ -9,6 +9,7 @@ import {
   type DiagUnit,
   type DiagValue,
   type DiagWord,
+  isDiagKey,
   sanitizeDiagFields,
   toDiagWord,
 } from '../diagnostics-record';
@@ -81,6 +82,11 @@ export class DiagRun {
     return this.ended ? null : (this.snapshotSource?.() ?? null);
   }
 
+  /** 実行の中の段階が終わったときに呼ぶ。次の段階を待つ間にタブを閉じても、ここまでの記録を残す */
+  flush(): void {
+    if (this.active) this.recorder?.flush();
+  }
+
   /** 実行の終わりを記録して送る。2 回目からは何もしない */
   end(result: DiagWord, fields: DiagFields = {}): void {
     if (this.ended) return;
@@ -116,14 +122,17 @@ export class Diagnostics {
   start(): void {
     const storage = typeof chrome !== 'undefined' ? chrome.storage : undefined;
     storage?.onChanged?.addListener((changes, area) => {
-      if (area !== 'local' || !(DIAG_SESSION_KEY in changes)) return;
-      this.notified++;
-      this.setSession(changes[DIAG_SESSION_KEY].newValue);
+      if (area !== 'local' || !Object.keys(changes).some(isDiagKey)) return;
+      if (DIAG_SESSION_KEY in changes) {
+        this.notified++;
+        this.setSession(changes[DIAG_SESSION_KEY].newValue);
+      }
+      this.onChange();
     });
     void this.refresh();
   }
 
-  /** オンとオフが変わったときに呼ぶ関数を決める (設定画面の表示用) */
+  /** オンとオフか、保存済みの単位が変わったときに呼ぶ関数を決める (設定画面の表示用) */
   setOnChange(callback: () => void): void {
     this.onChange = callback;
   }
@@ -148,8 +157,9 @@ export class Diagnostics {
 
   /** 設定画面の操作。応答を受けてから、保存されている世代を読み直す */
   async request(message: DiagMessage): Promise<DiagResponse> {
-    // この画面までの記録も、書き出しと消去の対象に入れる
-    this.flush();
+    // この画面までの記録も、書き出しと消去の対象に入れる。
+    // 状態を読むだけのときに送ると、送った単位の変更の通知でまた状態を読むことになり、終わらない
+    if (message.type !== 'diagStatus') this.flush();
     try {
       const response = (await chrome.runtime.sendMessage(message)) as DiagResponse | undefined;
       await this.refresh();
@@ -214,9 +224,17 @@ export class Diagnostics {
     this.flush();
   }
 
-  /** たまっている記録を送る。応答は待たず、失敗しても送り直さない */
-  private flush(): void {
+  /** たまっている記録を送る。応答は待たず、失敗しても送り直さない。記録の失敗で、呼び出し元の処理を止めない */
+  flush(): void {
     if (this.session === null) return;
+    try {
+      this.sendBuffered(this.session);
+    } catch (e) {
+      console.warn('診断ログを送れませんでした:', e);
+    }
+  }
+
+  private sendBuffered(session: string): void {
     const active: DiagFields[] = [];
     for (const run of this.runs.values()) {
       const snapshot = run.snapshot();
@@ -226,7 +244,7 @@ export class Diagnostics {
     this.events = [];
     if (events.length === 0 && active.length === 0) return;
     this.lastSentAt = Date.now();
-    this.send(this.session, events, active);
+    this.send(session, events, active);
   }
 
   private send(session: string, events: readonly DiagEvent[], active: readonly DiagFields[]): void {
@@ -255,12 +273,8 @@ export class Diagnostics {
       return;
     }
     this.seq++;
-    try {
-      const message: DiagMessage = { type: 'diagAppend', unit };
-      chrome.runtime.sendMessage(message).catch(() => undefined);
-    } catch {
-      // 拡張の再読み込みの後など。記録の失敗で本来の処理を止めない
-    }
+    const message: DiagMessage = { type: 'diagAppend', unit };
+    chrome.runtime.sendMessage(message).catch(() => undefined);
   }
 }
 
