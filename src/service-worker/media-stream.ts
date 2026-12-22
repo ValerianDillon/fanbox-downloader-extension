@@ -207,14 +207,17 @@ export async function streamMedia(
       post({ type: 'chunk', data: uint8ArrayToBase64(bytes) });
     };
 
+    let relayMs = 0;
     /** chunkBytes 単位で送れるだけ送る。force なら端数も送る */
     const flush = (force: boolean) => {
+      const startedAt = performance.now();
       while (pendingBytes >= chunkBytes && !disconnected) {
         send(take(chunkBytes));
       }
       if (force && pendingBytes > 0 && !disconnected) {
         send(take(pendingBytes));
       }
+      relayMs += performance.now() - startedAt;
     };
 
     // 本文読み取り中の heartbeat: 溜まっているぶんがあれば flush、無ければ ping (post は同期・非再入なので
@@ -236,7 +239,7 @@ export async function streamMedia(
         if (disconnected) return;
       }
       flush(true);
-      post({ type: 'end', bytes: sentBytes });
+      post({ type: 'end', bytes: sentBytes, relayMs: Math.round(relayMs) });
     } catch (e) {
       if (disconnected) return;
       post({ type: 'error', error: String(e) });

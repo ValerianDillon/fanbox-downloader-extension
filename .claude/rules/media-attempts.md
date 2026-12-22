@@ -1,6 +1,5 @@
 ---
 paths:
-  - 'src/content/media-attempt-log.ts'
   - 'src/content/downloader.ts'
   - 'packages/download-helper/download-helper.ts'
   - 'packages/download-helper/download-helper.test.ts'
@@ -20,8 +19,4 @@ ZIP writer と保存先を準備する前に通信を始めないため、共有
 取得した Blob は共有層が要求する順番で返すため、通信の完了順が前後しても ZIP 内の順序と進捗ログの意味は変えない。
 中断時は開始前の job を `null` として解決し、開始済みの取得は Port 切断で service worker 側の fetch まで abort する。
 
-429 制御の動作と実サイトの応答を後から検証できるよう、試行記録を `chrome.storage.local` の `fbdlMediaAttempts` に蓄積する (`src/content/media-attempt-log.ts`)。URL も投稿名も含めず、どこにも送信しない。上限 2000 件。
-
-保存は `downloadAsZip` の `finally` で行う。**観測したい 429 は失敗した実行にこそ現れる**ので、成功時だけ保存すると最も見たい事象が落ちる。
-
-読み出し・集計・削除の手順は `.agents/skills/extension-live-test/SKILL.md` が SoT。
+試行ごとの記録は、利用者が診断ログをオンにしたときだけ残す (`diagnostics.md`)。

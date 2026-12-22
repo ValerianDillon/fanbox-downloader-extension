@@ -127,6 +127,21 @@ describe('履歴ストア', () => {
     });
   });
 
+  test('破棄の判断には、Chrome の数え方に合わせて増やした見積もりを使わない (残せる履歴を減らさないため)。', async () => {
+    const backing = new Map<string, unknown>();
+    const area = createFakeLocalStorage(backing);
+    const at = 1797939498934;
+    await new HistoryStore(area).apply(makeUpdate('old', at, 'post-1'));
+    await new HistoryStore(area).apply(makeUpdate('new', at + 1, 'post-1'));
+    const budget = [...backing].reduce((sum, [key, value]) => sum + (key + JSON.stringify(value)).length, 0);
+
+    await new HistoryStore(area, budget).apply(makeUpdate('new', at + 2, 'post-1'));
+
+    expect(backing.get(historyKeyFor('old'))).toMatchObject({ creatorId: 'old' });
+    await new HistoryStore(area, budget - 1).apply(makeUpdate('new', at + 3, 'post-1'));
+    expect(backing.get(historyKeyFor('old')) ?? null).toBeNull();
+  });
+
   test('破棄する creator のキーと新しいレコードを一回の set で書く (remove と set の間で停止して無関係な履歴だけが消えるのを防ぐため)。', async () => {
     const backing = new Map<string, unknown>([[historyKeyFor('old'), makeBigHistory('old', 1)]]);
     const storage = createFakeLocalStorage(backing);

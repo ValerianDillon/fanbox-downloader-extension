@@ -6,6 +6,7 @@ import {
   type HistoryResponse,
   historyKeyFor,
 } from '../history-record';
+import { type DiagRun, NO_DIAG_RUN } from './diagnostics';
 
 /** MV3 service worker が応答しなくても content script の状態遷移を止め続けない上限。 */
 export const HISTORY_MESSAGE_TIMEOUT_MS = 35_000;
@@ -60,8 +61,9 @@ export async function readCreatorHistory(creatorId: string): Promise<CreatorHist
 export async function readCreatorHistoryForCollect(
   creatorId: string,
   signal?: AbortSignal,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<CreatorHistory | null> {
-  const response = await sendHistoryMessage({ type: 'historyRead', creatorId }, signal);
+  const response = await sendHistoryMessage({ type: 'historyRead', creatorId }, signal, run);
   if (!response.ok) {
     console.warn('履歴の読み出しに失敗しました。履歴なしとして扱います:', response.error);
     return null;
@@ -81,8 +83,9 @@ export async function readCreatorHistoryForCollect(
 export async function applyCreatorHistory(
   update: CreatorHistoryUpdate,
   signal?: AbortSignal,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<HistoryResponse> {
-  return sendHistoryMessage({ type: 'historyApply', update }, signal);
+  return sendHistoryMessage({ type: 'historyApply', update }, signal, run);
 }
 
 /** creator の履歴を消す (利用者の操作) */
@@ -90,7 +93,32 @@ export async function removeCreatorHistory(creatorId: string): Promise<HistoryRe
   return sendHistoryMessage({ type: 'historyRemove', creatorId });
 }
 
-async function sendHistoryMessage(message: HistoryMessage, signal?: AbortSignal): Promise<HistoryResponse> {
+const DIAG_OPS = { historyRead: 'read', historyApply: 'apply', historyRemove: 'remove' } as const;
+
+async function sendHistoryMessage(
+  message: HistoryMessage,
+  signal?: AbortSignal,
+  run: DiagRun = NO_DIAG_RUN,
+): Promise<HistoryResponse> {
+  const startedAt = performance.now();
+  // 待つのをやめた後に service worker の処理が成功することはあるので、失敗とは分けて残す
+  let gaveUp: 'timeout' | 'aborted' | null = null;
+  const response = await requestHistory(message, signal, (reason) => {
+    gaveUp = reason;
+  });
+  run.record('history', {
+    op: DIAG_OPS[message.type],
+    result: gaveUp ?? (response.ok ? 'ok' : 'failed'),
+    ms: performance.now() - startedAt,
+  });
+  return response;
+}
+
+async function requestHistory(
+  message: HistoryMessage,
+  signal: AbortSignal | undefined,
+  onGiveUp: (reason: 'timeout' | 'aborted') => void,
+): Promise<HistoryResponse> {
   const runtime = typeof chrome !== 'undefined' ? chrome.runtime : undefined;
   if (!runtime?.sendMessage) return { ok: false, error: 'chrome.runtime が利用できません' };
   try {
@@ -103,9 +131,17 @@ async function sendHistoryMessage(message: HistoryMessage, signal?: AbortSignal)
         signal?.removeEventListener('abort', onAbort);
         callback();
       };
-      const onAbort = () => finish(() => reject(signal?.reason ?? new DOMException('Aborted', 'AbortError')));
+      const onAbort = () =>
+        finish(() => {
+          onGiveUp('aborted');
+          reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+        });
       const timeoutId = setTimeout(
-        () => finish(() => reject(new Error(`履歴の応答が ${HISTORY_MESSAGE_TIMEOUT_MS / 1000} 秒以内にありません`))),
+        () =>
+          finish(() => {
+            onGiveUp('timeout');
+            reject(new Error(`履歴の応答が ${HISTORY_MESSAGE_TIMEOUT_MS / 1000} 秒以内にありません`));
+          }),
         HISTORY_MESSAGE_TIMEOUT_MS,
       );
       signal?.addEventListener('abort', onAbort, { once: true });

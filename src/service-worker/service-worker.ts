@@ -1,7 +1,9 @@
 import { MEDIA_PORT_NAME, type MediaStreamRequest } from '../media-stream-protocol';
-import { handleFetchApi, handleHistoryMessage } from './handlers';
+import { handleDiagMessage, handleFetchApi, handleHistoryMessage, removeLegacyMediaAttempts } from './handlers';
 import { streamMedia } from './media-stream';
 import { trackMediaStreamForTest, wrapMediaStreamDepsForTest } from './test-hooks';
+
+void removeLegacyMediaAttempts();
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log('FANBOX Downloader installed');
@@ -41,6 +43,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // (設定画面の表示用の読み出しは content script が storage を直接引く)。
   if (message.type === 'historyApply' || message.type === 'historyRemove' || message.type === 'historyRead') {
     handleHistoryMessage(message)
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+  if (typeof message.type === 'string' && message.type.startsWith('diag')) {
+    handleDiagMessage(message)
       .then(sendResponse)
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;

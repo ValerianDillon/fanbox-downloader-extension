@@ -4,6 +4,7 @@ import {
   type MediaStreamRequest,
   parseContentRange,
 } from '../media-stream-protocol';
+import { retryAfterSeconds } from './diagnostics';
 
 /**
  * chrome.runtime.Port のうち content script 側の受信処理が使う部分。
@@ -55,11 +56,41 @@ export type MediaFetchResult = { blob: Blob | null; status: number; retryAfter: 
  */
 export const MAX_RESUMES = 3;
 
+/** 取得が終わった理由 (診断ログ用)。`'mismatch'` は、応答の範囲や長さが要求や宣言と合わなかったことを表す */
+export type MediaEndReason =
+  | 'complete'
+  | 'http'
+  | 'network'
+  | 'connect'
+  | 'disconnect'
+  | 'stall'
+  | 'mismatch'
+  | 'body-error'
+  | 'aborted';
+
+/** 1 回の取得の経過 (診断ログ用)。呼び出し側が作った値に、取得しながら書き込む */
+export type MediaTransfer = {
+  stage: 'head' | 'body';
+  reason: MediaEndReason;
+  /** 要求を送ってから、応答ヘッダーを受け取るか、受け取れずに終わるまで。つなぎ直した取得では各接続の合計 */
+  headMs: number;
+  /** 応答ヘッダーを受け取ってから終わるまで。つなぎ直した取得では各接続の合計 */
+  bodyMs: number;
+  /** 最後の接続で受け取った応答ヘッダー。受け取る前は 0 と null */
+  status: number;
+  retryAfterSec: ReturnType<typeof retryAfterSeconds>;
+  /** 受け取った本文のバイト数。つなぎ直しで捨てた分も含む */
+  bytes: number;
+  resumes: number;
+  /** 最後の接続で、service worker が中継にかけた時間 */
+  relayMs: number | null;
+};
+
 /** 1 Port ぶんの受信結果 (内部用) */
 type StreamOutcome =
   | { kind: 'complete'; status: number; retryAfter: string | null }
   | { kind: 'http'; status: number; retryAfter: string | null }
-  | { kind: 'transport'; status: number; retryAfter: string | null }
+  | { kind: 'transport'; status: number; retryAfter: string | null; reason: MediaEndReason }
   | { kind: 'aborted' };
 
 /**
@@ -93,6 +124,7 @@ export async function fetchMediaViaPort(
   url: string,
   signal: AbortSignal | undefined,
   deps: MediaFetchDeps = defaultDeps,
+  transfer?: MediaTransfer,
 ): Promise<MediaFetchResult | null> {
   const parts: Blob[] = [];
   let received = 0;
@@ -112,7 +144,26 @@ export async function fetchMediaViaPort(
 
   while (true) {
     if (signal?.aborted) return null;
+    const startedAt = performance.now();
+    let headAt: number | null = null;
+    if (transfer) {
+      transfer.stage = 'head';
+      transfer.status = 0;
+      transfer.retryAfterSec = null;
+      transfer.relayMs = null;
+    }
     const outcome = await streamOnce(url, received, validator, signal, deps, {
+      onHead: (status, retryAfter) => {
+        headAt = performance.now();
+        if (!transfer) return;
+        transfer.status = status;
+        transfer.retryAfterSec = retryAfterSeconds(retryAfter);
+        transfer.stage = 'body';
+        transfer.headMs += headAt - startedAt;
+      },
+      onRelayTime: (ms) => {
+        if (transfer) transfer.relayMs = ms;
+      },
       setExpectedTotal: (total) => {
         expectedTotal = total;
       },
@@ -129,8 +180,15 @@ export async function fetchMediaViaPort(
       onChunk: (bytes) => {
         parts.push(new Blob([bytes]));
         received += bytes.length;
+        if (transfer) transfer.bytes += bytes.length;
       },
     });
+    if (transfer) {
+      const endedAt = performance.now();
+      if (headAt === null) transfer.headMs += endedAt - startedAt;
+      else transfer.bodyMs += endedAt - headAt;
+      transfer.reason = outcome.kind === 'transport' ? outcome.reason : outcome.kind;
+    }
     switch (outcome.kind) {
       case 'aborted':
         return null;
@@ -143,6 +201,7 @@ export async function fetchMediaViaPort(
         // ここでは重ねて回さず失敗を返す。
         if (received > 0 && resumes < MAX_RESUMES) {
           resumes++;
+          if (transfer) transfer.resumes = resumes;
           if (validator === null || !resumable) {
             // validator が無いと Range 再開は世代混在 (旧 prefix + 新 suffix) を検出できず、
             // 非 identity Content-Encoding では offset (展開後バイト数) が符号化表現に対する Range と
@@ -174,6 +233,8 @@ function pickValidator(etag: string | null, lastModified: string | null): string
 }
 
 type StreamCallbacks = {
+  onHead: (status: number, retryAfter: string | null) => void;
+  onRelayTime: (ms: number) => void;
   /** 全体長を確定する (初回の Content-Length / 206 の Content-Range total) */
   setExpectedTotal: (total: number) => void;
   getExpectedTotal: () => number | null;
@@ -201,7 +262,7 @@ function streamOnce(
     } catch (e) {
       // 拡張の再読み込み後などで runtime に接続できない (Extension context invalidated)
       console.error(`メディア取得の Port を開けませんでした: ${url}`, e);
-      resolve({ kind: 'transport', status: 0, retryAfter: null });
+      resolve({ kind: 'transport', status: 0, retryAfter: null, reason: 'connect' });
       return;
     }
 
@@ -222,7 +283,7 @@ function streamOnce(
       if (stallTimer !== undefined) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
         console.error(`メディア転送が ${stallTimeoutMs} ms 無応答のため打ち切ります: ${url}`);
-        finish({ kind: 'transport', status, retryAfter });
+        finish({ kind: 'transport', status, retryAfter, reason: 'stall' });
       }, stallTimeoutMs);
     };
 
@@ -242,7 +303,7 @@ function streamOnce(
 
     port.onDisconnect.addListener(() => {
       // 終端を受け取る前の切断 = service worker の停止か拡張の再読み込み。head 未受信なら status 0
-      finish({ kind: 'transport', status, retryAfter });
+      finish({ kind: 'transport', status, retryAfter, reason: 'disconnect' });
     });
     port.onMessage.addListener((raw: unknown) => {
       if (settled) return;
@@ -253,9 +314,14 @@ function streamOnce(
           headSeen = true;
           status = Number.isFinite(message.status) ? message.status : 0;
           retryAfter = typeof message.retryAfter === 'string' ? message.retryAfter : null;
+          if (status !== 0) callbacks.onHead(status, retryAfter);
           if (!message.ok) {
             // fetch() 自体の失敗 (status 0) は transport、HTTP エラーは http
-            finish(status === 0 ? { kind: 'transport', status, retryAfter } : { kind: 'http', status, retryAfter });
+            finish(
+              status === 0
+                ? { kind: 'transport', status, retryAfter, reason: 'network' }
+                : { kind: 'http', status, retryAfter },
+            );
             return;
           }
           const respValidator = pickValidator(message.etag, message.lastModified);
@@ -290,7 +356,7 @@ function streamOnce(
                   message.contentRange,
                 );
                 callbacks.onRestart();
-                finish({ kind: 'transport', status, retryAfter });
+                finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
                 return;
               }
               // 206 継続時は validator を更新しない (初回に確定した validator を保つ)。
@@ -315,7 +381,7 @@ function streamOnce(
             } else {
               // 206/200 以外の成功 (204 等) は Range 再開として解釈できない。失敗として扱う
               console.warn(`Range 再開に想定外の成功ステータス (${status}) が返りました: ${url}`);
-              finish({ kind: 'transport', status, retryAfter });
+              finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
               return;
             }
           } else {
@@ -323,7 +389,7 @@ function streamOnce(
             // 全体を受け取れたか保証できないので成功にしない
             if (status !== 200) {
               console.warn(`初回応答が 200 以外の成功ステータス (${status}) でした: ${url}`);
-              finish({ kind: 'transport', status, retryAfter });
+              finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
               return;
             }
             callbacks.setValidator(respValidator);
@@ -342,7 +408,7 @@ function streamOnce(
             bytes = decodeBase64(message.data);
           } catch (e) {
             console.error(`メディア転送の chunk をデコードできませんでした: ${url}`, e);
-            finish({ kind: 'transport', status, retryAfter });
+            finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
             return;
           }
           portBytes += bytes.length;
@@ -351,11 +417,12 @@ function streamOnce(
         }
         case 'end': {
           if (!headSeen) return;
+          if (typeof message.relayMs === 'number') callbacks.onRelayTime(message.relayMs);
           const expected = callbacks.getExpectedTotal();
           const totalReceived = baseOffset + portBytes;
           if (message.bytes !== portBytes) {
             console.error(`メディア転送のバイト数が一致しません (送信 ${message.bytes} / 受信 ${portBytes}): ${url}`);
-            finish({ kind: 'transport', status, retryAfter });
+            finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
             return;
           }
           // この Port が運ぶべき本文長 (206 の Content-Range 幅 / 200 の Content-Length) と照合する。
@@ -365,20 +432,20 @@ function streamOnce(
             console.error(
               `この転送の本文長が応答ヘッダの宣言と一致しません (宣言 ${portExpected} / 受信 ${portBytes}): ${url}`,
             );
-            finish({ kind: 'transport', status, retryAfter });
+            finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
             return;
           }
           if (expected !== null) {
             if (totalReceived !== expected) {
               console.error(`メディアの長さが全体長と一致しません (期待 ${expected} / 受信 ${totalReceived}): ${url}`);
-              finish({ kind: 'transport', status, retryAfter });
+              finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
               return;
             }
           } else if (baseOffset !== 0) {
             // 全体長が最後まで不明なまま、途中から再開したストリームを受け切った。欠落を検出できないので
             // 成功にしない (先頭から一度も途切れず受け切った場合のみ、全体長不明でも成功とみなす)
             console.error(`全体長が不明なため再開後の完全性を確認できません: ${url}`);
-            finish({ kind: 'transport', status, retryAfter });
+            finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
             return;
           }
           finish({ kind: 'complete', status, retryAfter });
@@ -389,7 +456,7 @@ function streamOnce(
           return;
         case 'error': {
           console.error(`service worker 側でメディア本文の読み込みに失敗しました: ${url}`, message.error);
-          finish({ kind: 'transport', status, retryAfter });
+          finish({ kind: 'transport', status, retryAfter, reason: 'body-error' });
           return;
         }
         default:
@@ -409,7 +476,7 @@ function streamOnce(
       armStallTimer();
     } catch (e) {
       console.error(`メディア取得の要求を送れませんでした: ${url}`, e);
-      finish({ kind: 'transport', status: 0, retryAfter: null });
+      finish({ kind: 'transport', status: 0, retryAfter: null, reason: 'connect' });
     }
   });
 }

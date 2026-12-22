@@ -12,6 +12,7 @@
  */
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { embedBuildId, PLACEHOLDER_BUILD_ID } from './lib/build-id';
 import { applyExtensionVersion } from './lib/extension-version';
 
 const isTest = process.argv.includes('--test');
@@ -44,6 +45,7 @@ async function main() {
     naming: '[name].[ext]',
     define: {
       __FBDL_TEST__: isTest ? 'true' : 'false',
+      __FBDL_BUILD_ID__: JSON.stringify(PLACEHOLDER_BUILD_ID),
     },
     // syntax minify (定数畳み込み + dead code elimination) は __FBDL_TEST__ の
     // --define 置換だけでは削除しきれないテスト専用コードパスを消すために必須。
@@ -63,6 +65,10 @@ async function main() {
     }
     process.exit(1);
   }
+
+  const entryPaths = ENTRY_FILE_NAMES.map((name) => join(outdir, name));
+  const embedded = embedBuildId(entryPaths.map((path) => readFileSync(path, 'utf-8')));
+  for (const [i, path] of entryPaths.entries()) writeFileSync(path, embedded[i]);
 
   writeFileSync(join(outdir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   cpSync('static/rules.json', join(outdir, 'rules.json'));

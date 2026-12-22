@@ -6,9 +6,10 @@ import type {
   PreflightResult,
 } from 'download-helper/download-helper';
 import { DownloadHelper, DownloadUtils } from 'download-helper/download-helper';
-import { appendMediaAttempts } from './media-attempt-log';
+import { type DiagRun, NO_DIAG_RUN } from './diagnostics';
 import { fetchMediaViaPort } from './media-stream';
 import { createTestSaveHandle, IS_TEST_BUILD, wrapFetchFileForTest } from './test-hooks';
+import { type MediaTrace, ZipTrace } from './zip-trace';
 
 export type { FileSystemFileHandle } from 'download-helper/download-helper';
 
@@ -122,6 +123,7 @@ export function createMediaCooldown(dependencies: Partial<MediaCooldownDependenc
  * downloadAsZip からしか呼ばれないが、試行記録の性質 (429 → 成功でも初回の 429 が残る、
  * 通信失敗は status 0、中断は記録しない) を downloadAsZip 経由の JSON 往復なしに直接
  * 検証できるよう export している (handlers.ts の handleFetchApi と同じ理由)。
+ * @param trace 診断ログの記録先。こちらは中断した試行も残す
  */
 export async function fetchWithRetry(
   url: string,
@@ -131,38 +133,48 @@ export async function fetchWithRetry(
   kind: 'cover' | 'file',
   attempts: MediaFetchAttempt[],
   cooldown: MediaCooldown = createMediaCooldown(),
+  trace?: MediaTrace,
 ): Promise<Blob | null> {
   const host = hostnameOf(url);
-  for (let i = 0; i <= retries; i++) {
-    if (signal?.aborted) return null;
-    if (!(await cooldown.wait(host, signal))) return null;
-    const result = await fetchMediaViaPort(url, signal);
-    if (result) {
-      const attempt: MediaFetchAttempt = {
-        host,
-        status: result.status,
-        retryAfter: result.retryAfter,
-        kind,
-        at: Date.now(),
-      };
-      attempts.push(attempt);
-      console.info('[FBDL] メディア取得', attempt);
-      if (result.blob) return result.blob;
-      if (result.status === 429) cooldown.defer(host, result.retryAfter);
+  let attemptTrace = trace?.beginAttempt(0);
+  try {
+    for (let i = 0; i <= retries; i++) {
+      if (signal?.aborted) return null;
+      if (!(await cooldown.wait(host, signal))) return null;
+      const result = await fetchMediaViaPort(url, signal, undefined, attemptTrace?.startTransfer());
+      attemptTrace?.finish(result);
+      if (result) {
+        const attempt: MediaFetchAttempt = {
+          host,
+          status: result.status,
+          retryAfter: result.retryAfter,
+          kind,
+          at: Date.now(),
+        };
+        attempts.push(attempt);
+        console.info('[FBDL] メディア取得', attempt);
+        if (result.blob) return result.blob;
+        if (result.status === 429) cooldown.defer(host, result.retryAfter);
+      }
+      if (signal?.aborted) return null;
+      if (i < retries) {
+        // 再試行の前の待機から、次の試行に数える
+        attemptTrace = trace?.beginAttempt(i + 1);
+        console.warn('[FBDL] メディア取得を再試行', {
+          name,
+          status: result?.status ?? 0,
+          retry: i + 1,
+          maxRetries: retries,
+        });
+        // 429 は host 共有の cooldown が次の loop 先頭で待つ。それ以外は対象単位で 1 秒待つ。
+        if (result?.status !== 429 && !(await sleepAbortable(1000, signal))) return null;
+      }
     }
-    if (signal?.aborted) return null;
-    if (i < retries) {
-      console.warn('[FBDL] メディア取得を再試行', {
-        name,
-        status: result?.status ?? 0,
-        retry: i + 1,
-        maxRetries: retries,
-      });
-      // 429 は host 共有の cooldown が次の loop 先頭で待つ。それ以外は対象単位で 1 秒待つ。
-      if (result?.status !== 429 && !(await sleepAbortable(1000, signal))) return null;
-    }
+    return null;
+  } finally {
+    // 待機の途中で中断した試行
+    attemptTrace?.finish(null);
   }
-  return null;
 }
 
 export type DownloadProgress = {
@@ -394,6 +406,7 @@ export async function discardEmptySaveFile(handle: FileSystemFileHandle): Promis
  * 例外で終わるときは、保存先に残った空のファイルを消し、その結果を元の例外の文言に足して投げる
  * (元の例外は `cause` に入る)。中断しても ZIP を閉じられた場合は例外にならないので、その ZIP は残る。
  * @param shouldPublish テストビルドで観測状態を publish してよいかの判定 (通常ビルドでは使わない)
+ * @param run 診断ログの記録先
  */
 export async function downloadAsZip(
   handle: FileSystemFileHandle,
@@ -402,30 +415,33 @@ export async function downloadAsZip(
   signal: AbortSignal,
   shouldPublish?: () => boolean,
   mediaConcurrency = DEFAULT_MEDIA_CONCURRENCY,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<DownloadAsZipResult> {
+  const trace = run.active ? new ZipTrace(run) : null;
   const attempts: MediaFetchAttempt[] = [];
   const cooldown = createMediaCooldown();
   const directFetchFile = wrapFetchFileForTest(
-    (url, name, context) => fetchWithRetry(url, name, 1, signal, context.kind, attempts, cooldown),
+    (url, name, context) =>
+      fetchWithRetry(url, name, 1, signal, context.kind, attempts, cooldown, trace?.media(url, context.kind)),
     shouldPublish,
   );
-  const fetchFile = createConcurrentFetchFile(downloadObj, directFetchFile, mediaConcurrency, signal);
+  const fetchInOrder = createConcurrentFetchFile(downloadObj, directFetchFile, mediaConcurrency, signal);
   try {
     const zip = await helper.downloadZip(downloadObj, progress.onProgress, progress.onLog, progress.onRemainTime, {
-      handle,
+      handle: trace ? trace.wrapHandle(handle) : handle,
       signal,
-      fetchFile,
+      fetchFile: trace
+        ? (url, name, context) => trace.waitForFetch(() => fetchInOrder(url, name, context))
+        : fetchInOrder,
     });
+    trace?.finish(zip.aborted);
     return { zip, attempts };
   } catch (e) {
+    trace?.fail(e);
     const discarded = await discardEmptySaveFile(handle);
     if (discarded === 'none') throw e;
     const note = discarded === 'removed' ? EMPTY_FILE_REMOVED_MESSAGE : EMPTY_FILE_LEFT_MESSAGE;
     throw new Error(`${e instanceof Error ? e.message : String(e)}\n${note}`, { cause: e });
-  } finally {
-    // 例外や中断で終わった実行の記録も残す。観測したい 429 は失敗した実行にこそ現れるので、
-    // 成功時だけ保存すると最も見たい事象が落ちる (Issue #51)
-    await appendMediaAttempts(attempts);
   }
 }
 

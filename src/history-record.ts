@@ -40,7 +40,7 @@ export const HISTORY_KEY_PREFIX = 'fbdlHistory:';
 /**
  * 履歴に使ってよい合計バイト数。
  *
- * `chrome.storage.local` の既定容量は 10 MiB で、Issue #51 の観測記録 (`fbdlMediaAttempts`) と
+ * `chrome.storage.local` の既定容量は 10 MiB で、診断ログ (`diagnostics-record.ts`) と
  * 共有する。余裕を残して 8 MiB を上限とし、超えたら creator 単位で古い方から捨てる。
  * `unlimitedStorage` を足すかは実測してから決める。
  */
@@ -1022,6 +1022,24 @@ export function decodeCreatorHistory(value: unknown, expectedCreatorId: string):
  */
 export function estimateEntryBytes(key: string, value: unknown): number {
   return new TextEncoder().encode(key + JSON.stringify(value ?? null)).length;
+}
+
+/**
+ * Chrome が数える値を下回らない見積もり。容量いっぱいまで使えるかの判断に使う (Issue #78)。
+ *
+ * Chrome の JSON は `JSON.stringify` と次の点が違うので、長くなる分を足す。
+ * - `<` と U+2028、U+2029 を `\uXXXX` で書く
+ * - 32 ビットに収まらない整数 (epoch ms など) を `1.797939498934e+12` の形で書く
+ *
+ * 文字列の中に数字の並びがあるときなどは多めになる。
+ * 履歴を破棄する判断に使わないのは、同じ上限でも残せる履歴が減るためである。そちらの上限には余裕がある。
+ */
+export function estimateChromeBytes(key: string, value: unknown): number {
+  let extra = 0;
+  for (const [char] of JSON.stringify(value ?? null).matchAll(/[<\u2028\u2029]|(?<=[:,[])-?\d{10,}(?=[,}\]])/g)) {
+    extra += char === '\u2028' || char === '\u2029' ? 3 : 5;
+  }
+  return estimateEntryBytes(key, value) + extra;
 }
 
 /**

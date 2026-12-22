@@ -5,8 +5,10 @@ import type {
   PostSummary,
 } from 'download-helper/download-helper';
 import { DownloadUtils } from 'download-helper/download-helper';
+import type { DiagMessage, DiagStatus, DiagWord } from '../diagnostics-record';
 import type { CreatorHistory, HistoryResponse } from '../history-record';
 import { createCollectionFile, restoreCollectionFile } from './collection-file';
+import { type DiagRun, diagnostics, NO_DIAG_RUN } from './diagnostics';
 import type { DownloadProgress, FileSystemFileHandle } from './downloader';
 import {
   DEFAULT_MEDIA_CONCURRENCY,
@@ -338,6 +340,22 @@ function zipNameOf(handle: FileSystemFileHandle, fallbackBaseName: string): stri
   return typeof name === 'string' && name !== '' ? name : `${fallbackBaseName}.zip`;
 }
 
+function downloadJson(fileName: string, value: unknown): void {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+/** 手元の時刻を `20260102-030405` の形にする */
+function formatFileTimestamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const day = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+  return `${day}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
 /**
  * 収集時の観測と保存実績、両方の記録の失敗をひとつの文言にまとめる (Issue #56)。
  *
@@ -373,9 +391,10 @@ export async function recordObservation(
   creatorId: string,
   result: CollectResult,
   signal?: AbortSignal,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<string | null> {
   try {
-    const response = await applyCreatorHistory(buildObservationUpdate(creatorId, result), signal);
+    const response = await applyCreatorHistory(buildObservationUpdate(creatorId, result), signal, run);
     return response.ok ? null : (response.error ?? '不明な理由');
   } catch (e) {
     console.error('収集結果の記録に失敗:', e);
@@ -388,11 +407,12 @@ export async function recordHistory(
   manifest: DownloadManifest,
   zip: DownloadZipResult,
   zipName: string,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<string | null> {
   if (zip.aborted) return null;
   try {
     const update = buildSaveUpdate(ctx.creatorId, ctx.result, manifest, zip.assets, zipName, Date.now());
-    const response = await applyCreatorHistory(update);
+    const response = await applyCreatorHistory(update, undefined, run);
     return response.ok ? null : (response.error ?? '不明な理由');
   } catch (e) {
     console.error('履歴の記録に失敗:', e);
@@ -426,6 +446,8 @@ type ReviewContext = {
   readonly selection: ReviewSelection;
   readonly history: CreatorHistory | null;
   readonly mediaConcurrency: number;
+  /** この収集結果を作った実行の診断ログ。ZIP の実行の記録に、元の実行として残す */
+  readonly sourceRun: DiagRun;
   /** 投稿リストの検索語 */
   query: string;
   dateField: PostDateField;
@@ -495,8 +517,14 @@ export class OverlayController {
   private panelEl: HTMLElement | null = null;
   private readonly frame: PanelFrame;
   private pageType: PageType = null;
+  /** 診断ログの操作の番号。遅れて届いた応答で、新しい表示を戻さない */
+  private diagnosticsRequest = 0;
+  /** 利用者の最後の操作が失敗した理由。次の操作が終わるか、設定画面を開き直すまで表示する */
+  private diagnosticsError: string | null = null;
 
   constructor(hostEl: HTMLElement) {
+    // ほかのタブで切り替えたときも、開いている設定画面の表示を合わせる
+    diagnostics.setOnChange(() => void this.requestDiagnostics({ type: 'diagStatus' }));
     this.shadowRoot = hostEl.attachShadow({ mode: SHADOW_ROOT_MODE });
     const style = document.createElement('style');
     style.textContent = css;
@@ -743,6 +771,14 @@ export class OverlayController {
     importError.hidden = true;
     this.panelEl.appendChild(importError);
 
+    const diagnosticsSection = document.createElement('section');
+    diagnosticsSection.id = 'diagnostics';
+    diagnosticsSection.className = 'diagnostics-section';
+    this.panelEl.appendChild(diagnosticsSection);
+    this.diagnosticsError = null;
+    this.renderDiagnostics(null);
+    void this.requestDiagnostics({ type: 'diagStatus' });
+
     const btnRow = document.createElement('div');
     btnRow.className = 'btn-row';
     const collectBtn = document.createElement('button');
@@ -870,6 +906,99 @@ export class OverlayController {
     if (this.state === 'settings') this.renderHistoryRow();
   }
 
+  /**
+   * 設定画面の診断ログの欄を描く (Issue #78)。
+   * @param status 保存済みの状態。まだ分からなければ null で、操作できない形で描く
+   */
+  private renderDiagnostics(status: DiagStatus | null, errorMessage: string | null = null) {
+    const section = this.shadowRoot.getElementById('diagnostics');
+    if (!section) return;
+    const focusedId = section.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement?.id : undefined;
+    section.innerHTML = '';
+
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = 'diagnostics-enabled';
+    checkbox.checked = status?.on ?? false;
+    checkbox.disabled = status === null;
+    // 状態を読めなかったときに、オフと読める表示にしない
+    checkbox.indeterminate = status === null && errorMessage !== null;
+    // 表示は service worker の応答を受けてから変える。先にオフと表示すると、
+    // その後に、書き込みを待っていた記録が残りうる
+    checkbox.addEventListener('click', (e) => {
+      e.preventDefault();
+      checkbox.disabled = true;
+      void this.requestDiagnostics({ type: 'diagSetEnabled', on: !status?.on });
+    });
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode('診断ログを記録する'));
+    section.appendChild(label);
+
+    const note = document.createElement('p');
+    note.className = 'review-note';
+    note.textContent =
+      'エラーや遅さの原因を調べるために、時刻、かかった時間、件数、大きさ、エラーの種類をこのブラウザに保存します。クリエイター名、投稿名、URL、ファイル名は保存しません。外部へは送信しません。';
+    section.appendChild(note);
+
+    const row = document.createElement('div');
+    row.className = 'setting-row';
+    const hasRecords = (status?.count ?? 0) > 0;
+    const exportBtn = this.buildActionButton('診断ログを書き出す', () => {
+      exportBtn.disabled = true;
+      void this.requestDiagnostics({ type: 'diagExport' });
+    });
+    exportBtn.id = 'diagnostics-export';
+    exportBtn.disabled = !hasRecords;
+    row.appendChild(exportBtn);
+    const clearBtn = this.buildActionButton('診断ログを消す', () => {
+      if (!confirm('保存した診断ログをすべて消しますか')) return;
+      clearBtn.disabled = true;
+      void this.requestDiagnostics({ type: 'diagClear' });
+    });
+    clearBtn.id = 'diagnostics-clear';
+    clearBtn.disabled = !hasRecords;
+    row.appendChild(clearBtn);
+    if (hasRecords) {
+      const size = document.createElement('span');
+      size.textContent = formatByteSize(status?.bytes ?? 0);
+      row.appendChild(size);
+    }
+    section.appendChild(row);
+
+    if (errorMessage !== null) {
+      const error = document.createElement('p');
+      error.className = 'review-error';
+      error.textContent = `診断ログを操作できませんでした: ${errorMessage}`;
+      section.appendChild(error);
+    }
+    // ほかのタブの記録が増えるたびに描き直すので、キーボードで操作している位置を保つ
+    if (focusedId) this.shadowRoot.getElementById(focusedId)?.focus();
+  }
+
+  /** 診断ログの操作を service worker に頼み、終わった後の状態で欄を描き直す */
+  private async requestDiagnostics(message: DiagMessage) {
+    if (!this.shadowRoot.getElementById('diagnostics')) return;
+    if (message.type !== 'diagStatus') {
+      const response = await diagnostics.request(message);
+      if (response.ok && response.units) {
+        downloadJson(`fanbox-diagnostics-${formatFileTimestamp(new Date())}.json`, {
+          format: 1,
+          exportedAt: Date.now(),
+          units: response.units,
+        });
+      }
+      this.diagnosticsError = response.ok ? null : response.error;
+    }
+    // 操作の応答の状態は使わない。応答を待つ間に、ほかのタブが変えていることがある
+    const request = ++this.diagnosticsRequest;
+    const response = await diagnostics.request({ type: 'diagStatus' });
+    // 後から始めた要求の応答のほうが新しい
+    if (request !== this.diagnosticsRequest) return;
+    if (response.ok) this.renderDiagnostics(response.status ?? null, this.diagnosticsError);
+    else this.renderDiagnostics(null, this.diagnosticsError ?? response.error);
+  }
+
   /** 投稿情報ファイルを検証して、通信せず通常の review へ復元する。 */
   private async importCollectionFile(file: File, button: HTMLButtonElement) {
     const pageCreatorId = this.pageType?.creatorId;
@@ -877,10 +1006,11 @@ export class OverlayController {
     button.disabled = true;
     const errorEl = this.shadowRoot.getElementById('import-error');
     if (errorEl) errorEl.hidden = true;
+    const run = diagnostics.startRun('import', { fileBytes: file.size });
     try {
       const value = JSON.parse(await file.text()) as unknown;
       const currentHistory = await acquireHistoryForCollect(this.deletingCreators.get(pageCreatorId), () =>
-        readCreatorHistoryForCollect(pageCreatorId),
+        readCreatorHistoryForCollect(pageCreatorId, undefined, run),
       );
       if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
       const utils = new DownloadUtils();
@@ -890,14 +1020,20 @@ export class OverlayController {
         throw new Error(`このページは @${pageCreatorId} ですが、ファイルは @${imported.creatorId} のものです`);
       }
       this.guardUnload();
-      this.enterReview(pageCreatorId, imported.result, null, false, DEFAULT_MEDIA_CONCURRENCY);
+      this.enterReview(pageCreatorId, imported.result, null, false, run, DEFAULT_MEDIA_CONCURRENCY);
+      run.end('ok', { posts: imported.result.addedPostCount });
     } catch (error) {
+      run.fail('read-file', error);
+      run.end('failed');
       if (this.pageType?.creatorId !== pageCreatorId || this.state !== 'settings') return;
       if (errorEl) {
         errorEl.textContent = error instanceof Error ? error.message : String(error);
         errorEl.hidden = false;
       }
       button.disabled = false;
+    } finally {
+      // 読み込みの途中で画面が変わった
+      run.end('aborted');
     }
   }
 
@@ -998,13 +1134,10 @@ export class OverlayController {
 
   /** 現在の収集結果を、後から review へ戻せる JSON ファイルとして保存する。 */
   private exportCollectionFile(ctx: ReviewContext) {
-    const content = JSON.stringify(createCollectionFile(ctx.creatorId, ctx.result), null, 2);
-    const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${new DownloadUtils().encodeFileName(ctx.creatorId)}-fanbox-posts.json`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadJson(
+      `${new DownloadUtils().encodeFileName(ctx.creatorId)}-fanbox-posts.json`,
+      createCollectionFile(ctx.creatorId, ctx.result),
+    );
   }
 
   /** 投稿本文、カバー、添付拡張子の選択欄を組み立てる。 */
@@ -1443,16 +1576,24 @@ export class OverlayController {
     const prepared = ctx.prepared;
     const runId = ++this.downloadRunId;
     confirmBtn.disabled = true;
+    const run = diagnostics.startRun('zip', { mediaConcurrency: ctx.mediaConcurrency }, ctx.sourceRun);
+    run.setSnapshot(() => ({ key: 'picker', fields: { stage: 'picker' } }));
+    const pickedAt = performance.now();
     pickSaveHandle(ctx.creatorId, () => this.downloadRunId === runId)
       .then((handle) => {
+        run.record('stage', { stage: 'picker', ms: performance.now() - pickedAt });
         if (this.downloadRunId !== runId || this.review !== ctx) {
           // 保存先を選んでいる間に review が閉じられた。書き込みは始めないので、picker が作った空のファイルを残さない
           void discardEmptySaveFile(handle);
+          run.end('aborted');
           return;
         }
-        this.startDownloading(ctx, runId, prepared, handle);
+        this.startDownloading(ctx, runId, prepared, handle, run);
       })
       .catch((e: unknown) => {
+        const canceled = describePickerFailure(e) === null;
+        if (!canceled) run.fail('picker', e);
+        run.end(canceled ? 'aborted' : 'failed');
         if (this.downloadRunId !== runId || this.review !== ctx) return;
         // 失敗しても選択状態 (ctx.selection) には触れない。選び直せば同じ対象で再試行できる
         confirmBtn.disabled = false;
@@ -1565,33 +1706,54 @@ export class OverlayController {
     const signal = this.collectAbort.signal;
     this.guardUnload();
 
+    let stage: DiagWord = 'read-history';
+    let done = 0;
+    let total = 0;
+    const run = diagnostics.startRun('collect', {
+      creator: this.pageType.type === 'creator',
+      ignoreFree: settings.isIgnoreFree,
+      limit: settings.limit,
+      apiIntervalMs: settings.apiIntervalMs,
+      includePreviouslySaved,
+    });
+    run.setSnapshot(() => ({ key: `${stage}:${done}`, fields: { stage, done, total } }));
+
     try {
       // 進行中の削除を待ってから storage を読み直す (理由は acquireHistoryForCollect の JSDoc)。
       // 保存先の確保は review の確定時なので、ここで待ってもユーザアクティベーションは失効しない
       const collectCreatorId = this.pageType.creatorId;
       const history = await acquireHistoryForCollect(this.deletingCreators.get(collectCreatorId), () =>
-        readCreatorHistoryForCollect(collectCreatorId, signal),
+        readCreatorHistoryForCollect(collectCreatorId, signal, run),
       );
       if (!this.isCurrentCollect(signal)) return;
       const creatorId = this.pageType.creatorId;
       const postId = this.pageType.type === 'post' ? this.pageType.postId : undefined;
 
+      stage = 'collecting';
       const result = await collect(
         creatorId,
         postId,
         settings,
-        (current, total) => {
+        (current, estimate) => {
+          done = current;
+          total = estimate;
           // await の後の判定ではコールバックに間に合わない。旧実行の進捗が新実行の画面を
           // 塗り替えないよう、呼び出しごとに現行かを見る
           if (!this.isCurrentCollect(signal)) return;
           const el = this.shadowRoot.getElementById('collect-progress');
-          if (el) el.textContent = `投稿情報を収集中... (${current}/${total})`;
+          if (el) el.textContent = `投稿情報を収集中... (${current}/${estimate})`;
         },
         signal,
         historyForCollect(history, creatorId),
         // 編集検出と review での再選択に post.info が必要なので、保存実績があっても常に収集する。
         false,
+        run,
       );
+
+      if (!signal.aborted) {
+        stage = 'history';
+        run.flush();
+      }
 
       // 状態に触る前に現行かを見る (ZIP フェーズと同じ順序)
       if (!this.isCurrentCollect(signal)) return;
@@ -1602,7 +1764,17 @@ export class OverlayController {
 
       // 収集で分かったことは ZIP を作るかに関わらず記録する。全件が省かれた回は ZIP を
       // 作らないので、ここで書かないと走査実績と最終利用時刻がその回だけ残らない
-      const observationError = await recordObservation(creatorId, result, signal);
+      const observationError = await recordObservation(creatorId, result, signal, run);
+      if (!signal.aborted) {
+        run.end(result.stoppedReason ? 'stopped' : 'ok', {
+          reason: result.stoppedReason,
+          posts: result.addedPostCount,
+          unavailable: result.postFailures.unavailable,
+          unsupported: result.postFailures.unsupported,
+          apiFailed: result.postFailures.apiFailed,
+          failedPages: result.failedPageCount,
+        });
+      }
       if (!this.isCurrentCollect(signal)) return;
 
       publishTestState({
@@ -1632,8 +1804,12 @@ export class OverlayController {
         return;
       }
 
-      this.enterReview(creatorId, result, observationError, includePreviouslySaved, settings.mediaConcurrency);
+      this.enterReview(creatorId, result, observationError, includePreviouslySaved, run, settings.mediaConcurrency);
     } catch (e) {
+      if (!signal.aborted) {
+        run.fail(stage, e);
+        run.end('failed');
+      }
       // hidePanel() や新しい収集が既に走っているなら、旧実行はここで降りる。
       // エラー表示も publish も新実行のものを上書きしてしまう
       if (!this.isCurrentCollect(signal)) return;
@@ -1658,6 +1834,7 @@ export class OverlayController {
       publishTestState({ error: '1' });
       this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      run.end('aborted');
       // 無条件に null 化すると、旧実行が遅れて解決した際に新実行の controller を消してしまう
       if (this.isCurrentCollect(signal)) {
         this.collectAbort = null;
@@ -1671,6 +1848,7 @@ export class OverlayController {
     result: CollectResult,
     observationError: string | null,
     includePreviouslySaved: boolean,
+    sourceRun: DiagRun,
     mediaConcurrency = DEFAULT_MEDIA_CONCURRENCY,
   ) {
     const posts = result.downloadObject.listPosts();
@@ -1689,6 +1867,7 @@ export class OverlayController {
       selection: createInitialSelection(posts, includePreviouslySaved ? new Set() : savedPostIds),
       history: result.historyUsed,
       mediaConcurrency: Math.max(1, Math.min(MAX_MEDIA_CONCURRENCY, Math.trunc(mediaConcurrency) || 1)),
+      sourceRun,
       query: '',
       dateField: 'updated',
       dateFrom: '',
@@ -1707,6 +1886,7 @@ export class OverlayController {
     runId: number,
     prepared: PreparedDownload,
     saveHandle: FileSystemFileHandle,
+    run: DiagRun,
   ) {
     // 確定した時点で選択はもう変わらない。残った導出待ちを走らせても捨てるだけになる
     this.cancelPreparation();
@@ -1747,10 +1927,12 @@ export class OverlayController {
         signal,
         () => this.downloadRunId === runId,
         ctx.mediaConcurrency,
+        run,
       );
       // 履歴の記録は現行かの判定より前に行う。ZIP を書けたという事実は、その実行が
       // 今の画面のものかどうかに依らない (Issue #56)
-      const saveError = await recordHistory(ctx, prepared.manifest, zip, zipNameOf(saveHandle, ctx.creatorId));
+      const saveError = await recordHistory(ctx, prepared.manifest, zip, zipNameOf(saveHandle, ctx.creatorId), run);
+      run.end(zip.aborted ? 'aborted' : 'ok', { assets: zip.assets.length, failedFiles: zip.failedFileCount });
       // 収集時の観測の失敗も併せて出す。どちらが落ちても次回は差分にならないので、
       // 保存実績が書けたことだけを見て「記録は正常」と読ませない
       const historyError = joinHistoryErrors(ctx.observationError, saveError);
@@ -1792,6 +1974,8 @@ export class OverlayController {
       publishTestState({ error: '1' });
       this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
+      // 例外で終わった場合。例外の種類は ZipTrace が残している
+      run.end('failed');
       if (this.isCurrentDownload(signal)) {
         this.downloadAbort = null;
       }

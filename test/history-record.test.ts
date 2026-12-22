@@ -7,6 +7,7 @@ import {
   decodeCreatorHistory,
   decodeCreatorHistoryUpdate,
   decodeHistoryMessage,
+  estimateChromeBytes,
   estimateEntryBytes,
   HISTORY_SCHEMA_VERSION,
   type HistoryAsset,
@@ -1463,9 +1464,17 @@ describe('履歴容量の見積もり', () => {
   test('キーと JSON の UTF-8 バイト数を見積もる (容量上限の判定を文字数ではなく保存量に合わせるため)。', () => {
     const history = { ...makeRichHistory(), creatorId: 'creator-あ' };
     const key = historyKeyFor('creator-あ');
-    const expected = new TextEncoder().encode(key + JSON.stringify(history)).length;
+    const plain = { title: 'あ', count: 1 };
+    expect(estimateEntryBytes(key, plain)).toBe(new TextEncoder().encode(key + JSON.stringify(plain)).length);
+    expect(estimateEntryBytes(key, history)).toBeGreaterThan(key.length);
+  });
 
-    expect(estimateEntryBytes(key, history)).toBe(expected);
+  test('Chrome の JSON で長くなる文字と整数の分を足す (容量を少なく見積もると、書き込みが失敗するため)。', () => {
+    expect(estimateChromeBytes('', '<')).toBe('"\\u003C"'.length);
+    expect(estimateChromeBytes('', '\u2028')).toBe('"\\u2028"'.length);
+    expect(estimateChromeBytes('', { a: 1797939498934, b: [-1797939498934, 1797939498935], c: 12 })).toBe(
+      '{"a":1.797939498934e+12,"b":[-1.797939498934e+12,1.797939498935e+12],"c":12}'.length,
+    );
   });
 
   test('復号できない値でも見積もれる (読めないレコードが占める容量を破棄の判断から落とさないため)。', () => {

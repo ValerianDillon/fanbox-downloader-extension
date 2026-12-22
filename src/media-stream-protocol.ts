@@ -112,6 +112,8 @@ export type MediaStreamChunk = {
 export type MediaStreamEnd = {
   type: 'end';
   bytes: number;
+  /** 本文の断片の組み立て、base64 への変換、`postMessage()` にかかった時間の合計 (ミリ秒)。診断ログ用 */
+  relayMs?: number;
 };
 
 /** 本文の読み込み中の失敗。head は既に送っているので status は content script 側が保持している */
