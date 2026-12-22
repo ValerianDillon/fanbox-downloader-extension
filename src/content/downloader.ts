@@ -342,6 +342,43 @@ export async function pickSaveHandle(
   return showSaveFilePicker({ suggestedName: `${safeName}.zip` });
 }
 
+/** 保存に失敗した後、保存先に残った空のファイルを消したときに利用者へ伝える文言 */
+const EMPTY_FILE_REMOVED_MESSAGE = 'ZIP は保存できていません。保存先に残った空のファイルは削除しました。';
+/** 保存に失敗した後、保存先に空のファイルが残りうるときに利用者へ伝える文言 */
+const EMPTY_FILE_LEFT_MESSAGE =
+  'ZIP は保存できていません。保存先に空のファイルが残っていることがあります。不要であれば削除してください。';
+
+/**
+ * ZIP を保存できなかったときに、picker が空にしたままの保存先を消す。
+ *
+ * 新規に作られたファイルか、利用者が上書きを選んだ既存のファイルかは、ハンドルから区別できない。
+ * どちらでも消すのは、既存のファイルの中身も picker の時点で失われていて、残しても戻らないためである。
+ * 中身のあるファイルは消さない。`close()` が保存先へ反映した後で失敗を返した場合に、読める ZIP を
+ * 失わせないためである。大きさを見てから消すまでの間に別のプログラムが書き込んだ中身は守れない
+ * (大きさを条件に消す API が無い)。
+ *
+ * `remove()` は Chrome 110 以降の独自の API で、標準には無い。必要な権限は `createWritable()` と同じ
+ * 書き込みの権限なので、picker で許可された後に確認の画面は出ない。
+ * @returns 消したら `'removed'`、空のファイルが残りうるなら `'left'`、空のファイルが無ければ `'none'`
+ */
+export async function discardEmptySaveFile(handle: FileSystemFileHandle): Promise<'removed' | 'left' | 'none'> {
+  // 共有層の型は createWritable() しか宣言していない
+  const file = handle as FileSystemFileHandle & {
+    getFile?: () => Promise<{ readonly size: number }>;
+    remove?: () => Promise<void>;
+  };
+  try {
+    if (!file.getFile || !file.remove) return 'left';
+    if ((await file.getFile()).size > 0) return 'none';
+    await file.remove();
+    return 'removed';
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'NotFoundError') return 'none';
+    console.error('保存先に残った空のファイルを削除できませんでした:', e);
+    return 'left';
+  }
+}
+
 /**
  * projection の結果を ZIP ファイルとして書き出す
  *
@@ -353,6 +390,9 @@ export async function pickSaveHandle(
  * 含まない) であり、`attempts` が試行単位の観測記録である。1 対象につき最大 2 回試行するため、
  * 初回 429 → 再試行 200 で成功しても、初回の 429 は attempts に残る (呼び出し元の完了画面は
  * zip 側の対象単位集計を見るべきで、attempts の件数と混同しないこと)。
+ *
+ * 例外で終わるときは、保存先に残った空のファイルを消し、その結果を元の例外の文言に足して投げる
+ * (元の例外は `cause` に入る)。中断しても ZIP を閉じられた場合は例外にならないので、その ZIP は残る。
  * @param shouldPublish テストビルドで観測状態を publish してよいかの判定 (通常ビルドでは使わない)
  */
 export async function downloadAsZip(
@@ -377,6 +417,11 @@ export async function downloadAsZip(
       fetchFile,
     });
     return { zip, attempts };
+  } catch (e) {
+    const discarded = await discardEmptySaveFile(handle);
+    if (discarded === 'none') throw e;
+    const note = discarded === 'removed' ? EMPTY_FILE_REMOVED_MESSAGE : EMPTY_FILE_LEFT_MESSAGE;
+    throw new Error(`${e instanceof Error ? e.message : String(e)}\n${note}`, { cause: e });
   } finally {
     // 例外や中断で終わった実行の記録も残す。観測したい 429 は失敗した実行にこそ現れるので、
     // 成功時だけ保存すると最も見たい事象が落ちる (Issue #51)

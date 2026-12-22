@@ -327,6 +327,28 @@ test('review で外した投稿とカバーは ZIP にも取得要求にも現�
   }
 });
 
+/** Issue #79: 保存に失敗したときの後始末の結果が、完了画面まで届くこと。後始末そのものは単体テストが見る */
+test('ZIP の書き込みに失敗したら空の保存先を消し、理由と一緒に伝える (Issue #79)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'fail-save');
+  const { context, page, overlay, userDataDir } = session;
+
+  try {
+    await page.evaluate(() => document.documentElement.setAttribute('data-fbdl-fail-save', '1'));
+    await confirmReview(session);
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'complete', error: '1', zipDone: null });
+
+    await expect(page.locator('html')).toHaveAttribute('data-fbdl-save-file-removed', '1');
+    await expect(overlay.locator('.result-text')).toHaveText(
+      'エラーが発生しました: テスト用の書き込みの失敗 ZIP は保存できていません。保存先に残った空のファイルは削除しました。',
+    );
+  } finally {
+    await context.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 /**
  * Issue #76: 投稿の選択を絞り込みの結果だけに置き換える操作と、元の投稿を開くリンク。
  *

@@ -21,8 +21,8 @@ export type MediaStreamDeps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** 各 chunk の送信直前に呼ばれる観測フック (テストビルドの状態公開・切断シミュレーション用)。省略可 */
   onChunkSent?: (info: { url: string; sentBytes: number }) => void;
-  /** 定期 flush の間隔 (ミリ秒)。省略時は FLUSH_INTERVAL_MS。テストで短くする */
-  flushIntervalMs?: number;
+  /** 1 メッセージに載せる生バイト数の上限。省略時は CHUNK_BYTES。テストで小さくする */
+  chunkBytes?: number;
   /** setInterval / clearInterval の差し替え (テスト用)。省略時はグローバル */
   setInterval?: (handler: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval?: (id: ReturnType<typeof setInterval>) => void;
@@ -94,7 +94,7 @@ export async function streamMedia(
   const clearIntervalFn = deps.clearInterval ?? ((id) => clearInterval(id));
   const heartbeat = setIntervalFn(() => {
     if (!disconnected) onHeartbeat();
-  }, deps.flushIntervalMs ?? FLUSH_INTERVAL_MS);
+  }, FLUSH_INTERVAL_MS);
 
   try {
     await streamMediaInner();
@@ -163,14 +163,15 @@ export async function streamMedia(
     }
 
     const reader = r.body.getReader();
-    /** 未送信の本文断片。合計が CHUNK_BYTES に達したら先頭から CHUNK_BYTES ちょうどを切り出して送る */
+    const chunkBytes = deps.chunkBytes ?? CHUNK_BYTES;
+    /** 未送信の本文断片。合計が chunkBytes に達したら先頭から chunkBytes ちょうどを切り出して送る */
     const pending: Uint8Array[] = [];
     let pendingBytes = 0;
     let sentBytes = 0;
 
     /**
      * pending の先頭から size バイトを 1 つの Uint8Array に切り出す (size <= pendingBytes)。
-     * 1 メッセージの生バイト数を CHUNK_BYTES 以下に保つため、read() が返す断片の大きさに依存しない
+     * 1 メッセージの生バイト数を chunkBytes 以下に保つため、read() が返す断片の大きさに依存しない
      * (ローカルのモックサーバや高速な回線では 1 回の read() で数十 MiB が返りうる。そのまま送ると
      * base64 化後に runtime messaging の 64 MiB 上限に当たる)。
      */
@@ -206,10 +207,10 @@ export async function streamMedia(
       post({ type: 'chunk', data: uint8ArrayToBase64(bytes) });
     };
 
-    /** CHUNK_BYTES 単位で送れるだけ送る。force なら端数も送る */
+    /** chunkBytes 単位で送れるだけ送る。force なら端数も送る */
     const flush = (force: boolean) => {
-      while (pendingBytes >= CHUNK_BYTES && !disconnected) {
-        send(take(CHUNK_BYTES));
+      while (pendingBytes >= chunkBytes && !disconnected) {
+        send(take(chunkBytes));
       }
       if (force && pendingBytes > 0 && !disconnected) {
         send(take(pendingBytes));
@@ -231,7 +232,7 @@ export async function streamMedia(
         if (value.length === 0) continue;
         pending.push(value);
         pendingBytes += value.length;
-        if (pendingBytes >= CHUNK_BYTES) flush(false);
+        if (pendingBytes >= chunkBytes) flush(false);
         if (disconnected) return;
       }
       flush(true);
