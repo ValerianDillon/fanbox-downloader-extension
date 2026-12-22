@@ -65,12 +65,14 @@ export function selectOnlyPosts(selection: ReviewSelection, posts: readonly Post
 }
 
 /**
- * FANBOX 上の投稿ページの URL。
+ * FANBOX 上の投稿ページの URL。ID が FANBOX の形でなければ null。
  *
- * 投稿情報ファイルから読んだ ID も渡るので、パスの区切りやクエリとして解釈される文字を符号化する。
+ * 投稿情報ファイルから読んだ ID は任意の文字列を取りうる。`encodeURIComponent` で済ませないのは、
+ * 孤立サロゲートで例外を投げ、`..` をそのまま残して別のページを指すためである。
  */
-export function postPageUrl(creatorId: string, postId: string): string {
-  return `https://www.fanbox.cc/@${encodeURIComponent(creatorId)}/posts/${encodeURIComponent(postId)}`;
+export function postPageUrl(creatorId: string, postId: string): string | null {
+  const id = /^[\w-]+$/;
+  return id.test(creatorId) && id.test(postId) ? `https://www.fanbox.cc/@${creatorId}/posts/${postId}` : null;
 }
 
 /** 全投稿に存在する拡張子を残し、件数だけを現在選ばれている投稿から集計する。 */

@@ -1290,14 +1290,22 @@ export class OverlayController {
         this.onSelectionChanged();
       });
       label.appendChild(box);
-      // label の中のリンクは、クリックしても label の動作 (チェックの切り替え) を起こさない (HTML 仕様の
-      // interactive content の扱い)。そのため stopPropagation や label の外への移動は要らない
-      const title = document.createElement('a');
+      const title = document.createElement('span');
       title.className = 'review-post-title';
-      title.href = postPageUrl(ctx.creatorId, post.postId);
-      title.target = '_blank';
-      title.rel = 'noopener noreferrer';
-      title.textContent = post.name;
+      const url = postPageUrl(ctx.creatorId, post.postId);
+      if (url === null) {
+        title.textContent = post.name;
+      } else {
+        // label の中のリンクは、クリックしても label の動作 (チェックの切り替え) を起こさない (HTML 仕様の
+        // interactive content の扱い)。そのため stopPropagation や label の外への移動は要らない。
+        // span で包むのは、行の余白まで広がる要素をリンクにすると、余白のクリックでも投稿が開くためである
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = post.name;
+        title.appendChild(link);
+      }
       label.appendChild(title);
       const meta = document.createElement('span');
       meta.className = 'review-post-meta';

@@ -282,7 +282,13 @@ describe('投稿ページの URL', () => {
     expect(postPageUrl('creator-1', '12345')).toBe('https://www.fanbox.cc/@creator-1/posts/12345');
   });
 
-  test('URL の区切りになる文字を符号化する (投稿情報ファイルから読んだ ID で別のページを指さないため)', () => {
-    expect(postPageUrl('a/b', '1?x#y')).toBe('https://www.fanbox.cc/@a%2Fb/posts/1%3Fx%23y');
+  test.each([
+    ['creator-1', '..'],
+    ['creator-1', '1?x'],
+    ['creator-1', ''],
+    ['creator-1', '\ud800'],
+    ['a/b', '12345'],
+  ])('ID が FANBOX の形でなければ作らない (投稿情報ファイルの値で、別のページを指したり描画を止めたりしないため) (%#)', (creatorId, postId) => {
+    expect(postPageUrl(creatorId, postId)).toBeNull();
   });
 });

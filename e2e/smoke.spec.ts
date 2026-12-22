@@ -358,7 +358,8 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     await expect(checkbox('リンゴ')).toBeChecked();
     await expect(checkbox('バナナ')).toBeChecked();
 
-    // 置き換える操作は、一致しない投稿を選択から外す
+    // 置き換える操作は、選んでいなかった一致する投稿を選び、一致しない投稿を選択から外す
+    await checkbox('バナナ').uncheck();
     await search.fill('バナナ');
     await expect(row('リンゴ')).toHaveCount(0);
     await selectOnlyMatched.click();
@@ -373,13 +374,21 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
       const url = `https://www.fanbox.cc/@${CREATOR_ID}/posts/${postId}`;
       await context.route(url, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '' }));
       const opened = context.waitForEvent('page');
-      await row(title).locator('.review-post-title').click();
+      await row(title).locator('.review-post-title a').click();
       const postPage = await opened;
       await postPage.waitForURL(url);
       await postPage.close();
       await expect(checkbox(title)).toBeChecked({ checked });
     }
     await expect(page).toHaveURL(CREATOR_PAGE_URL);
+
+    // タイトルの右の余白はリンクではなく、チェックを切り替える
+    const titleBox = await row('リンゴ').locator('.review-post-title').boundingBox();
+    if (!titleBox) throw new Error('タイトルの位置を取得できない');
+    await row('リンゴ')
+      .locator('.review-post-title')
+      .click({ position: { x: titleBox.width - 2, y: titleBox.height / 2 } });
+    await expect(checkbox('リンゴ')).toBeChecked();
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
   } finally {
