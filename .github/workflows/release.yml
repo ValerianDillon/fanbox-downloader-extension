@@ -130,6 +130,22 @@ jobs:
           ASSET_NAME: ${{ steps.release.outputs.asset_name }}
         run: sha256sum "$ASSET_NAME" > "$ASSET_NAME.sha256"
 
+      # リリースノートのファイルが無い古いタグも、公開済みの Release へ成果物を上げ直せるようにする。
+      - name: Write release notes
+        shell: bash
+        env:
+          RELEASE_NOTICE: |-
+            この拡張は非公式であり、ピクシブ株式会社が開発、配布、承認するものではありません。
+            利用者自身が正当に閲覧できる投稿を個人用に保存する用途を想定しています。
+            アクセス権限の回避や、取得したコンテンツの再配布には使用しないでください。
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="release-notes/$VERSION.md"
+          if [[ -f "$notes" ]]; then
+            { printf '%s\n\n' "$RELEASE_NOTICE"; cat "$notes"; } > release/notes.md
+          fi
+
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ steps.release.outputs.tag }}
@@ -155,10 +171,6 @@ jobs:
           ASSET_NAME: ${{ needs.build.outputs.asset_name }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTICE: |-
-            この拡張は非公式であり、ピクシブ株式会社が開発、配布、承認するものではありません。
-            利用者自身が正当に閲覧できる投稿を個人用に保存する用途を想定しています。
-            アクセス権限の回避や、取得したコンテンツの再配布には使用しないでください。
           RELEASE_TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
@@ -170,6 +182,5 @@ jobs:
             gh release create "$RELEASE_TAG" "$asset_path" "$asset_path.sha256" \
               --verify-tag \
               --title "$RELEASE_TAG" \
-              --generate-notes \
-              --notes "$RELEASE_NOTICE"
+              --notes-file release/notes.md
           fi

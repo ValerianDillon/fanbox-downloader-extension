@@ -66,6 +66,7 @@ Biome が実行のたびに行の順を並べ替え、`bun run lint` の結果�
 利用者向け機能には SemVer を適用し、保存形式の互換性を壊す変更ではメジャーバージョンを上げる。
 
 リリースはバージョンを更新する PR の CI 成功と squash merge の後、マージコミットへ同じ `vX.Y.Z` タグを付けて公開する。
+その PR に `release-notes/X.Y.Z.md` も入れる。Release の本文になり、形式は `test/release-notes.test.ts` が検査する。
 
 ## 共有層の由来
 
