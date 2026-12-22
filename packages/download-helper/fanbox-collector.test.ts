@@ -415,9 +415,7 @@ describe('addByPostInfo - 未知値の正規化', () => {
     expect(firstPost(m).htmlText).not.toContain('rawJson');
   });
 
-  test('block の *Id が文字列でなければ invalid (以降の block が別の要素を描画してしまうため)', () => {
-    // 描画は block の並びで数えた位置でマップの並べ替え結果を消費するので、id が 1 つ読めないと
-    // 欠落ではなく取り違えになる (下の 2 件目の block は img2 を指しているのに img1 が出る)
+  test('block の *Id が文字列でなければ invalid', () => {
     const m = createManage();
     const result = addByPostInfo(
       m,
@@ -653,56 +651,89 @@ describe('addByPostInfo - article の block とマップの対応', () => {
     const post = firstPost(m);
     const html: string = post.htmlText;
     const rendered = blocks.map((_, i) => {
-      const next = i === blocks.length - 1 ? '[end]' : `[${i + 1}]`;
-      return html.slice(html.indexOf(`[${i}]`), html.indexOf(next));
+      const before = `<span>[${i}]</span><br>\n`;
+      const after = `<br>\n<span>[${i === blocks.length - 1 ? 'end' : i + 1}]</span>`;
+      return html.slice(html.indexOf(before) + before.length, html.indexOf(after));
     });
     return { rendered, urls: post.files.map((f: { url: string }) => f.url) };
   }
 
+  type Shown = { refs: string[]; text: string };
+
+  /** 描画された HTML が指す先と、表示する文字 */
+  const shown = (html: string): Shown => ({
+    refs: [...html.matchAll(/ (?:href|src)="([^"]*)"/g)].map((it) => it[1]),
+    text: html.replace(/<[^>]*>/g, '').trim(),
+  });
+
   // 画像は投稿名と連番の名前になるので、ZIP に入れた順 (blocks の順) の番号で見分ける
-  const CASES = [
-    ['image', 'imageId', 'img1', 'img2', '_1.jpg', '_2.jpg'],
-    ['file', 'fileId', 'f1', 'f2', 'file-one', 'file-two'],
-    ['embed', 'embedId', 'e1', 'e2', 'embed-one', 'embed-two'],
-    ['url_embed', 'urlEmbedId', 'u1', 'u2', 'url-one', 'url-two'],
-  ] as const;
+  const CASES: [string, string, string, string, Shown, Shown][] = [
+    [
+      'image',
+      'imageId',
+      'img1',
+      'img2',
+      { refs: ['./タイトル_1.jpg', './タイトル_1.jpg'], text: '' },
+      { refs: ['./タイトル_2.jpg', './タイトル_2.jpg'], text: '' },
+    ],
+    [
+      'file',
+      'fileId',
+      'f1',
+      'f2',
+      { refs: ['./file-one.txt'], text: 'file-one.txt' },
+      { refs: ['./file-two.txt'], text: 'file-two.txt' },
+    ],
+    [
+      'embed',
+      'embedId',
+      'e1',
+      'e2',
+      { refs: [], text: '{&quot;note&quot;:&quot;embed-one&quot;}' },
+      { refs: [], text: '{&quot;note&quot;:&quot;embed-two&quot;}' },
+    ],
+    [
+      'url_embed',
+      'urlEmbedId',
+      'u1',
+      'u2',
+      { refs: ['https://one.example'], text: 'url-one' },
+      { refs: ['https://two.example'], text: 'url-two' },
+    ],
+  ];
 
   test.each(
     CASES,
-  )('%s: 存在しない ID の block は何も描画せず、後の block は自分の ID のものを描画する', (type, key, first, second, firstText, secondText) => {
+  )('%s: 存在しない ID の block は何も描画せず、後の block は自分の ID のものを描画する', (type, key, first, second, firstShown, secondShown) => {
     const { rendered } = renderBlocks([
       { type, [key]: first },
       { type, [key]: 'missing' },
       { type, [key]: second },
     ]);
 
-    expect(rendered[0]).toContain(firstText);
-    expect(rendered[1]).not.toContain(firstText);
-    expect(rendered[1]).not.toContain(secondText);
-    expect(rendered[2]).toContain(secondText);
+    expect(shown(rendered[0])).toEqual(firstShown);
+    expect(rendered[1]).toBe('');
+    expect(shown(rendered[2])).toEqual(secondShown);
   });
 
   test.each(
     CASES,
-  )('%s: 同じ ID の block が並んでも、どちらもその ID のものを描画する', (type, key, first, second, firstText, secondText) => {
+  )('%s: 同じ ID の block が並んでも、どちらもその ID のものを描画する', (type, key, first, second, firstShown, secondShown) => {
     const { rendered } = renderBlocks([
       { type, [key]: first },
       { type, [key]: first },
       { type, [key]: second },
     ]);
 
-    expect(rendered[0]).toContain(firstText);
-    expect(rendered[1]).toContain(firstText);
-    expect(rendered[2]).toContain(secondText);
+    expect(shown(rendered[0])).toEqual(firstShown);
+    expect(rendered[1]).toBe(rendered[0]);
+    expect(shown(rendered[2])).toEqual(secondShown);
   });
 
-  test.each(
-    CASES,
-  )('%s: Object.prototype の名前の ID を、マップの項目と取り違えない', (type, key, _first, _second, firstText) => {
+  test.each(CASES)('%s: Object.prototype の名前の ID を、マップの項目と取り違えない', (type, key) => {
     const { rendered } = renderBlocks([{ type, [key]: 'constructor' }]);
 
-    expect(rendered[0]).not.toContain(firstText);
-    expect(rendered[0].replace(/<[^>]*>/g, '').trim()).toBe('[0]');
+    expect(rendered[0]).toBe('');
   });
 
   test('block が指さない画像も ZIP には入れる', () => {

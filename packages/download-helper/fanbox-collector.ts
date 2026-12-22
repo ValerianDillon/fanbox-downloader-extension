@@ -181,7 +181,7 @@ type UrlEmbedBlock = { type: 'url_embed'; urlEmbedId: string };
 type UnknownBlock = { type: 'unknown'; originalType: string };
 type Block = ImageBlock | FileBlock | TextBlock | EmbedBlock | UrlEmbedBlock | UnknownBlock;
 
-/** blocks の *Id は該当マップの並べ替えに使う。描画は並べ替えた結果を block の位置で消費する */
+/** blocks の *Id は該当マップの項目を指す。マップに無い ID もありうる */
 type ArticleBody = {
   imageMap: Record<string, ImageInfo>;
   fileMap: Record<string, FileInfo>;
@@ -416,9 +416,9 @@ function decodeEmbedValue(value: unknown): EmbedValue | undefined {
 /**
  * article の block を decode する。
  *
- * 既知 type の *Id は文字列を必須にする。描画は「block の並びで数えた位置」で該当マップの
- * 並べ替え結果を消費するため、1 つでも id が読めないと以降の block が別の要素を描画してしまう
- * (欠落ではなく取り違えになる)。'p' / 'header' の text も escapeHtml に直接渡るので必須。
+ * 既知 type の *Id は文字列を必須にする。文字列でなければ応答の形式が変わったとみなす。
+ * マップに無い ID はここでは調べず、描画のときに飛ばす。
+ * 'p' / 'header' の text も escapeHtml に直接渡るので必須。
  * 未知の type は sentinel へ畳み、元の type 名を残す。
  */
 function decodeBlock(value: unknown): Block | undefined {
@@ -887,13 +887,14 @@ export function addByPostInfo(downloadManage: DownloadManage, postInfo: PostInfo
               return image ? postObject.getImageLinkTag(image) : [];
             }
             case 'embed': {
-              if (!Object.hasOwn(embedMap, it.embedId)) return [];
+              // decode したマップは prototype を持たないので、'constructor' のような ID でも余計なものは引かない
+              const embed: EmbedValue | undefined = embedMap[it.embedId];
               // 中身の型が分からないので JSON 文字列のまま出す (decode 時に文字列化済み)
-              return [`<span>${DownloadManage.utils.escapeHtml(embedMap[it.embedId].rawJson)}</span>`];
+              return embed ? [`<span>${DownloadManage.utils.escapeHtml(embed.rawJson)}</span>`] : [];
             }
             case 'url_embed': {
-              if (!Object.hasOwn(urlEmbedMap, it.urlEmbedId)) return [];
-              const urlEmbedInfo = urlEmbedMap[it.urlEmbedId];
+              const urlEmbedInfo: UrlEmbedInfo | undefined = urlEmbedMap[it.urlEmbedId];
+              if (!urlEmbedInfo) return [];
               switch (urlEmbedInfo.type) {
                 case 'default':
                   return postObject.getLinkTag(urlEmbedInfo.url, urlEmbedInfo.host);
