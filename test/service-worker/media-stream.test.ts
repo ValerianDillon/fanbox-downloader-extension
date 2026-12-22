@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CHUNK_BYTES, type MediaStreamMessage } from '../../src/media-stream-protocol';
+import { CHUNK_BYTES, FLUSH_INTERVAL_MS, type MediaStreamMessage } from '../../src/media-stream-protocol';
 import { type MediaStreamDeps, type MediaStreamPort, streamMedia } from '../../src/service-worker/media-stream';
 
 /**
@@ -116,9 +116,30 @@ const REAL_SIZE_TIMEOUT_MS = 60_000;
 const chunkSizes = (messages: MediaStreamMessage[]) =>
   messages.flatMap((m) => (m.type === 'chunk' ? [decode(m.data).length] : []));
 
-/** 条件が成り立つまで待つ。決まった時間だけ待つと、負荷の高い環境ではその間にタイマーが十分な回数動かない */
-async function waitUntil(condition: () => boolean): Promise<void> {
-  while (!condition()) await Bun.sleep(5);
+/**
+ * 定期送信のタイマーを手で進める。実時間を待つと、負荷の高い環境ではその間に必要な回数だけ動かない。
+ * `tick` は 1 回ぶんの発火で、先に実行できる処理をすべて済ませてから呼ぶ。
+ */
+function manualTimer() {
+  let handler = () => {};
+  const intervals: number[] = [];
+  return {
+    intervals,
+    deps: {
+      setInterval: (h: () => void, ms: number) => {
+        handler = h;
+        intervals.push(ms);
+        return 0 as unknown as ReturnType<typeof setInterval>;
+      },
+      clearInterval: () => {
+        handler = () => {};
+      },
+    },
+    tick: async () => {
+      await Bun.sleep(0);
+      handler();
+    },
+  };
 }
 
 describe('streamMedia', () => {
@@ -373,6 +394,7 @@ describe('streamMedia', () => {
     // fetch がヘッダを返すまで 30 秒以上かかると service worker が停止しうるため、
     // heartbeat は fetch 開始時点から動き、送るものが無い間は ping を送る (Codex R3 #3)
     const { port, messages } = fakePort();
+    const timer = manualTimer();
     let releaseFetch: (r: Response) => void = () => {};
     const done = streamMedia(
       port,
@@ -382,12 +404,14 @@ describe('streamMedia', () => {
           new Promise<Response>((resolve) => {
             releaseFetch = resolve;
           }),
-        flushIntervalMs: 10,
+        ...timer.deps,
       },
     );
-    // ヘッダが返る前から ping が繰り返し届く (届かなければテストの制限時間で落ちる)
-    await waitUntil(() => messages.filter((m) => m.type === 'ping').length >= 2);
-    expect(messages.some((m) => m.type === 'head')).toBe(false);
+    // ヘッダが返る前から、本番の間隔で ping が届く
+    await timer.tick();
+    await timer.tick();
+    expect(timer.intervals).toEqual([FLUSH_INTERVAL_MS]);
+    expect(messages).toEqual([{ type: 'ping' }, { type: 'ping' }]);
     releaseFetch(fakeResponse({ status: 200, headers: { 'Content-Length': '0' }, body: new Uint8Array() }));
     await done;
     expect(messages.some((m) => m.type === 'head')).toBe(true);
@@ -420,14 +444,16 @@ describe('streamMedia', () => {
     } as unknown as Response;
 
     const { port, messages } = fakePort();
+    const timer = manualTimer();
     const done = streamMedia(
       port,
       { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
-      { fetch: async () => response, flushIntervalMs: 10 },
+      { fetch: async () => response, ...timer.deps },
     );
-    // 最初の 1000 bytes は実時間 flush で送られ、その後 pending が空の間は ping が届く
-    await waitUntil(() => messages.at(-1)?.type === 'ping' && messages.some((m) => m.type === 'chunk'));
-    expect(messages.filter((m) => m.type === 'chunk').length).toBe(1);
+    // 最初の 1000 bytes は 1 回目の発火で送られ、その後 pending が空の間は ping が届く
+    await timer.tick();
+    await timer.tick();
+    expect(messages.map((m) => m.type)).toEqual(['head', 'chunk', 'ping']);
     release();
     await done;
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000 });
@@ -463,17 +489,18 @@ describe('streamMedia', () => {
     } as unknown as Response;
 
     const { port, messages } = fakePort();
+    const timer = manualTimer();
     const done = streamMedia(
       port,
       { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
       {
         fetch: async () => response,
-        flushIntervalMs: 10,
+        ...timer.deps,
       },
     );
-    // read() がブロックしている間に、実時間タイマーで最初の 1000 バイトが flush されるのを待つ
-    await waitUntil(() => messages.some((m) => m.type === 'chunk'));
-    expect(messages.filter((m) => m.type === 'chunk').length).toBe(1);
+    // read() がブロックしている間に、タイマーの発火で最初の 1000 バイトが送られる
+    await timer.tick();
+    expect(messages.map((m) => m.type)).toEqual(['head', 'chunk']);
     expect((messages.find((m) => m.type === 'chunk') as { data: string }).data).toBe(
       btoa(String.fromCharCode(...first)),
     );

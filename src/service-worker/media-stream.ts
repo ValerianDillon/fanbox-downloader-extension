@@ -23,8 +23,6 @@ export type MediaStreamDeps = {
   onChunkSent?: (info: { url: string; sentBytes: number }) => void;
   /** 1 メッセージに載せる生バイト数の上限。省略時は CHUNK_BYTES。テストで小さくする */
   chunkBytes?: number;
-  /** 定期 flush の間隔 (ミリ秒)。省略時は FLUSH_INTERVAL_MS。テストで短くする */
-  flushIntervalMs?: number;
   /** setInterval / clearInterval の差し替え (テスト用)。省略時はグローバル */
   setInterval?: (handler: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval?: (id: ReturnType<typeof setInterval>) => void;
@@ -96,7 +94,7 @@ export async function streamMedia(
   const clearIntervalFn = deps.clearInterval ?? ((id) => clearInterval(id));
   const heartbeat = setIntervalFn(() => {
     if (!disconnected) onHeartbeat();
-  }, deps.flushIntervalMs ?? FLUSH_INTERVAL_MS);
+  }, FLUSH_INTERVAL_MS);
 
   try {
     await streamMediaInner();
