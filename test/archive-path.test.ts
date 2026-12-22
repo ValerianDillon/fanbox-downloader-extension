@@ -195,21 +195,32 @@ describe('投稿内ファイル', () => {
     });
   });
 
-  test('同じ番号を指す凍結名と数字連番でない凍結名を拒否する', () => {
-    expect(() =>
-      createPostIdArchivePathAllocator(new DownloadUtils(), {
-        postDirectories: new Map(),
-        assetNames: new Map([
-          [
-            'p1',
-            new Map([
-              ['file:a', '001.bin'],
-              ['file:b', '001.zip'],
-            ]),
-          ],
-        ]),
-      }).allocateAssetPaths(makePost('p1', '投稿')),
-    ).toThrow('数字連番が不正です');
+  test('番号だけが重なる凍結名はどちらもそのまま使い、新しいアセットには使われていない番号を割り当てる', () => {
+    const jpg = makeBodyFile({ kind: 'image', assetId: 'x' }, '画像', '.jpg');
+    const png = makeBodyFile({ kind: 'image', assetId: 'y' }, '画像', '.png');
+    const added = makeBodyFile({ kind: 'file', assetId: 'added' }, '追加', '.zip');
+    const allocator = createPostIdArchivePathAllocator(new DownloadUtils(), {
+      postDirectories: new Map(),
+      assetNames: new Map([
+        [
+          'p1',
+          new Map([
+            [assetKeyToString(jpg.key), '001.jpg'],
+            [assetKeyToString(png.key), '001.png'],
+          ]),
+        ],
+      ]),
+    });
+    expect(allocator.allocateAssetPaths(makePost('p1', '投稿', [jpg, png, added]))).toEqual({
+      files: [
+        { key: jpg.key, archiveName: '001.jpg' },
+        { key: png.key, archiveName: '001.png' },
+        { key: added.key, archiveName: '002.zip' },
+      ],
+    });
+  });
+
+  test('数字連番でない凍結名を拒否する', () => {
     expect(() =>
       createPostIdArchivePathAllocator(new DownloadUtils(), {
         postDirectories: new Map(),

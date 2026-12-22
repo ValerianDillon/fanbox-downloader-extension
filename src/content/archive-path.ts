@@ -285,7 +285,10 @@ export function createPostIdArchivePathAllocator(
       for (const name of frozenForPost?.values() ?? []) {
         const matched = /^(\d+)(?:\..*)?$/u.exec(name);
         const index = matched === null ? 0 : Number.parseInt(matched[1], 10);
-        if (!Number.isSafeInteger(index) || index <= 0 || usedIndexes.has(index)) {
+        // 同じ番号の凍結名が 2 つあっても拒否しない (`001.jpg` と `001.png`)。別々の保存から引き継いだ
+        // 名前には起こりうる組で、ファイル名としては衝突しない。拒否すると creator 全体の保存が止まり、
+        // 片方に番号を振り直すと、一度出力した名前が変わる
+        if (!Number.isSafeInteger(index) || index <= 0) {
           throw new Error(`凍結済みの数字連番が不正です (${post.postId}: ${JSON.stringify(name)})`);
         }
         usedIndexes.add(index);
