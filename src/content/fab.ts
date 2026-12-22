@@ -8,7 +8,8 @@ const FAB_STYLES = `
     position: fixed;
     bottom: 24px;
     right: 24px;
-    z-index: 2147483647;
+    /* 開いているパネルより後ろに置く。パネルは画面の隅へも動かせるので、前に置くと中のボタンを覆う */
+    z-index: 2147483646;
   }
   button {
     all: unset;
