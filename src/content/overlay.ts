@@ -518,10 +518,14 @@ export class OverlayController {
   private pageType: PageType = null;
   /** 診断ログの操作の番号。遅れて届いた応答で、新しい表示を戻さない */
   private diagnosticsRequest = 0;
+  /** 利用者の操作の応答を待っている数。待つ間は、変更の通知で描き直さない (操作の失敗の表示を捨てないため) */
+  private diagnosticsPending = 0;
 
   constructor(hostEl: HTMLElement) {
     // ほかのタブで切り替えたときも、開いている設定画面の表示を合わせる
-    diagnostics.setOnChange(() => void this.requestDiagnostics({ type: 'diagStatus' }));
+    diagnostics.setOnChange(() => {
+      if (this.diagnosticsPending === 0) void this.requestDiagnostics({ type: 'diagStatus' });
+    });
     this.shadowRoot = hostEl.attachShadow({ mode: SHADOW_ROOT_MODE });
     const style = document.createElement('style');
     style.textContent = css;
@@ -988,6 +992,7 @@ export class OverlayController {
   private async requestDiagnostics(message: DiagMessage) {
     if (!this.shadowRoot.getElementById('diagnostics')) return;
     const request = ++this.diagnosticsRequest;
+    if (message.type !== 'diagStatus') this.diagnosticsPending++;
     let response = await diagnostics.request(message);
     if (response.ok && response.units) {
       downloadJson(`fanbox-diagnostics-${formatFileTimestamp(new Date())}.json`, {
@@ -1002,6 +1007,7 @@ export class OverlayController {
       response = await diagnostics.request({ type: 'diagStatus' });
       if (!response.ok) errorMessage ??= response.error;
     }
+    if (message.type !== 'diagStatus') this.diagnosticsPending--;
     // 後から始めた要求の応答のほうが新しい
     if (request !== this.diagnosticsRequest) return;
     this.renderDiagnostics(response.ok ? (response.status ?? null) : null, errorMessage);
@@ -1762,6 +1768,7 @@ export class OverlayController {
         run,
       );
 
+      stage = 'history';
       run.flush();
 
       // 状態に触る前に現行かを見る (ZIP フェーズと同じ順序)
@@ -1773,7 +1780,6 @@ export class OverlayController {
 
       // 収集で分かったことは ZIP を作るかに関わらず記録する。全件が省かれた回は ZIP を
       // 作らないので、ここで書かないと走査実績と最終利用時刻がその回だけ残らない
-      stage = 'history';
       const observationError = await recordObservation(creatorId, result, signal, run);
       if (!signal.aborted) {
         run.end(result.stoppedReason ? 'stopped' : 'ok', {

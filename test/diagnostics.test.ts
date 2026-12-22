@@ -181,6 +181,30 @@ describe('診断ログの記録 (Issue #78)', () => {
     expect(units[0].active).toMatchObject([{ run: 1, stage: 'history' }]);
   });
 
+  test('保存先の作成か確定に失敗しても、かかった時間を残す', async () => {
+    const diagnostics = await start();
+    const run = diagnostics.startRun('zip', {});
+    const fail = async () => {
+      await new Promise((resolve) => origSetTimeout(resolve, 20));
+      throw new DOMException('secret', 'QuotaExceededError');
+    };
+    const broken = new ZipTrace(run).wrapHandle({ createWritable: fail } as never);
+    await expect(broken.createWritable()).rejects.toThrow('secret');
+    const writable = await new ZipTrace(run)
+      .wrapHandle({ createWritable: async () => ({ close: fail }) } as never)
+      .createWritable();
+    await expect(writable.close()).rejects.toThrow('secret');
+    run.end('failed');
+    const stages = events().filter((event) => event.type === 'stage');
+    expect(stages.map((event) => [event.stage, event.result])).toEqual([
+      ['create', 'failed'],
+      ['create', 'ok'],
+      ['close', 'failed'],
+    ]);
+    expect(stages[0].ms).toBeGreaterThanOrEqual(15);
+    expect(stages[2].ms).toBeGreaterThanOrEqual(15);
+  });
+
   test('送る準備に失敗しても、呼び出し元の処理を止めない', async () => {
     const diagnostics = await start();
     const original = crypto.randomUUID;
@@ -258,6 +282,8 @@ describe('診断ログの記録 (Issue #78)', () => {
     const newTransfer = (): MediaTransfer => ({
       stage: 'head',
       reason: 'aborted',
+      status: 0,
+      retryAfter: null,
       headMs: 0,
       bodyMs: 0,
       bytes: 0,
@@ -308,8 +334,12 @@ describe('診断ログの記録 (Issue #78)', () => {
       expect(resumed.transfer.resumes).toBe(1);
       expect(resumed.transfer.headMs).toBeGreaterThanOrEqual(15);
       const abort = new AbortController();
-      const aborted = await fetchWith(() => abort.abort(), abort.signal);
-      expect(aborted.transfer.reason).toBe('aborted');
+      const aborted = await fetchWith((_request, server) => {
+        server.send({ ...head(3), retryAfter: '1' });
+        server.send({ type: 'chunk', data: btoa('ab') });
+        origSetTimeout(() => abort.abort(), 5);
+      }, abort.signal);
+      expect(aborted.transfer).toMatchObject({ reason: 'aborted', status: 200, retryAfter: '1', bytes: 2 });
     });
 
     test('1 件ごとに番号と試行と区分を残し、途中の状態からは取得中のものが分かる', async () => {
@@ -321,7 +351,10 @@ describe('診断ログの記録 (Issue #78)', () => {
       Object.assign(first.startTransfer(), { reason: 'http', headMs: 5 });
       first.finish({ status: 429, retryAfter: 'secret-value' });
       expect(run.snapshot()?.fields).toMatchObject({ stage: 'create', media: [{ n: 1, stage: 'waiting' }] });
-      second.startTransfer();
+      const transfer = second.startTransfer();
+      transfer.status = 200;
+      transfer.retryAfter = '1';
+      transfer.relayMs = 3;
       expect(run.snapshot()?.fields).toMatchObject({ media: [{ n: 1, stage: 'head' }] });
       second.finish(null);
       second.finish({ status: 200, retryAfter: null });
@@ -336,7 +369,15 @@ describe('診断ログの記録 (Issue #78)', () => {
         retryAfterSec: 'unreadable',
         reason: 'http',
       });
-      expect(media[1]).toMatchObject({ n: 1, kind: 'file', host: 'downloads.fanbox.cc', reason: 'aborted' });
+      expect(media[1]).toMatchObject({
+        n: 1,
+        kind: 'file',
+        host: 'downloads.fanbox.cc',
+        reason: 'aborted',
+        status: 200,
+        retryAfterSec: 1,
+        relayMs: 3,
+      });
       expect(JSON.stringify(units)).not.toContain('secret');
     });
   });

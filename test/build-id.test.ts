@@ -13,8 +13,9 @@ describe('ビルドのハッシュ', () => {
 
   test('どちらの出力が変わっても値が変わる', () => {
     const idOf = (sources: string[]) => /"([0-9a-f]{12})"/.exec(embedBuildId(sources)[0])?.[1];
-    expect(idOf([outputs[0], 'changed();'])).not.toBe(idOf(outputs));
-    expect(idOf([`${outputs[0]}changed();`, outputs[1]])).not.toBe(idOf(outputs));
+    const ids = [outputs, [outputs[0], 'changed();'], [`${outputs[0]}changed();`, outputs[1]]].map(idOf);
+    expect(ids).not.toContain(undefined);
+    expect(new Set(ids).size).toBe(3);
   });
 
   test('入れる場所が無ければ失敗する', () => {

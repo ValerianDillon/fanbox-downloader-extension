@@ -40,6 +40,7 @@ type Exported = {
     version: string;
     runs: Record<string, { kind: string; from: number | null }>;
     events: Event[];
+    active: Record<string, unknown>[];
   }[];
 };
 
@@ -108,6 +109,9 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       ['apply', 'ok'],
       ['apply', 'ok'],
     ]);
+    expect(exported.units.find((unit) => unit.events.some((event) => event.api === 'post.info'))?.active).toMatchObject(
+      [{ stage: 'history' }],
+    );
     // 収集の終わりに送るので、履歴の応答を待つ間に閉じても API の記録は残る
     const collected = exported.units.find((unit) => unit.events.some((event) => event.api === 'post.info'));
     expect(collected?.events.some((event) => event.op === 'apply')).toBe(false);
@@ -118,7 +122,7 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
     for (const event of media) {
       expect(event).toMatchObject({ status: 200, reason: 'complete', attempt: 0, resumes: 0 });
       expect(event.host).not.toBe('other');
-      expect(event.relayMs).not.toBeNull();
+      expect(event.relayMs).toEqual(expect.any(Number));
     }
     expect(of('zip')[0].writeBytes).toBeGreaterThan(0);
 
@@ -139,6 +143,20 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       expect(text, `${secret} が含まれている`).not.toContain(secret);
     }
 
+    // 消せなかったら、理由を表示したままにする
+    await serviceWorker.evaluate(() => {
+      const area = chrome.storage.local;
+      const remove = area.remove;
+      area.remove = (async () => {
+        area.remove = remove;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        throw new Error('remove failed');
+      }) as typeof area.remove;
+    });
+    await clearButton.click();
+    await expect(overlay.locator('#diagnostics .review-error')).toContainText('remove failed');
+    await page.waitForTimeout(300);
+    await expect(overlay.locator('#diagnostics .review-error')).toBeVisible();
     await clearButton.click();
     await expect(exportButton).toBeDisabled();
     await expect(checkbox).toBeChecked();
@@ -178,8 +196,8 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
     await openPanel(other);
     const otherOverlay = other.locator('#fanbox-downloader-ext-overlay');
     await expect(otherOverlay.locator('#diagnostics-enabled')).toBeChecked();
-    // 2 投稿の収集に数秒かかる間隔にして、途中でオフにする
-    await otherOverlay.locator('.setting-row input[type="number"]').nth(1).fill('1000');
+    // 最初の送信 (5 秒後) より収集が長くかかる間隔にして、途中でオフにする
+    await otherOverlay.locator('.setting-row input[type="number"]').nth(1).fill('2000');
     await expect(overlay.locator('#diagnostics-export')).toBeDisabled();
     await otherOverlay.getByRole('button', { name: '投稿を収集' }).click();
     const third = await context.newPage();
@@ -188,19 +206,85 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
 
     // ほかのタブで記録が増えると、開いたままの設定画面でも書き出せるようになる
     await expect(overlay.locator('#diagnostics-export')).toBeEnabled({ timeout: 15_000 });
-    await overlay.locator('#diagnostics-clear').click();
-    await expect(overlay.locator('#diagnostics-export')).toBeDisabled();
-    await otherOverlay.getByRole('button', { name: '投稿を収集' }).waitFor({ state: 'detached' });
-
     await checkbox.click();
     await expect(checkbox).not.toBeChecked();
+    expect(await other.evaluate(readTestState)).toMatchObject({ overlayState: 'collecting' });
+    const storedLogs = () =>
+      serviceWorker.evaluate(async () =>
+        Object.keys(await chrome.storage.local.get(null)).filter((key) => key.startsWith('fbdlDiag')),
+      );
+    const logsWhenOff = await storedLogs();
+    expect(logsWhenOff).not.toContain('fbdlDiagSession');
     await expect
       .poll(() => other.evaluate(readTestState), { timeout: 30_000 })
       .toMatchObject({ overlayState: 'review' });
-    const keys = await serviceWorker.evaluate(async () => Object.keys(await chrome.storage.local.get(null)));
-    expect(keys.filter((key) => key.startsWith('fbdlDiag'))).toEqual([]);
+    expect(await storedLogs()).toEqual(logsWhenOff);
     // 開いたままの設定画面の表示も変わる
     await expect(thirdOverlay.locator('#diagnostics-enabled')).not.toBeChecked();
+  } finally {
+    await closeSession(session);
+  }
+});
+
+test('4 タブが書き続けて容量が足りなくなっても、診断ログを消して保存履歴を書く (Issue #78)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'diagnostics-quota');
+  const { context, serviceWorker } = session;
+  try {
+    const manifestUrl = new URL('manifest.json', serviceWorker.url()).href;
+    const tabs = await Promise.all(Array.from({ length: 5 }, () => context.newPage()));
+    await Promise.all(tabs.map((tab) => tab.goto(manifestUrl)));
+    const [writer, ...loggers] = tabs;
+    await writer.evaluate(() => chrome.runtime.sendMessage({ type: 'diagSetEnabled', on: true }));
+    const diagSession = await serviceWorker.evaluate(
+      async () => (await chrome.storage.local.get('fbdlDiagSession')).fbdlDiagSession as string,
+    );
+    // 1 単位は 60 KB ほど。3 MiB の上限に着くまで 4 タブから書き、履歴を書く間も続ける
+    for (const tab of loggers) {
+      await tab.evaluate((session) => {
+        const events = Array.from({ length: 1000 }, (_, i) => ({ at: Date.now(), run: 1, type: 'api', n: i }));
+        const unit = {
+          format: 1,
+          session,
+          tab: crypto.randomUUID(),
+          version: '',
+          build: '',
+          runs: {},
+          active: [],
+          events,
+        };
+        let seq = 0;
+        setInterval(() => {
+          void chrome.runtime.sendMessage({ type: 'diagAppend', unit: { ...unit, seq: seq++, at: Date.now() } });
+        }, 100);
+      }, diagSession);
+    }
+    const inUse = () => serviceWorker.evaluate(() => chrome.storage.local.getBytesInUse(null));
+    await expect.poll(inUse, { timeout: 30_000 }).toBeGreaterThan(2_900_000);
+
+    // Chrome は `<` を 6 文字で数える。診断ログと合わせると 10 MiB を超え、履歴だけなら収まる大きさにする
+    const result = await writer.evaluate(async () => {
+      const catalog = Array.from({ length: 1300 }, (_, i) => ({
+        postId: String(i),
+        observedAt: 1,
+        updatedDatetime: null,
+        title: '<'.repeat(1000),
+        publishedDatetime: null,
+        complete: true,
+        assets: [],
+      }));
+      const startedAt = performance.now();
+      const response = await chrome.runtime.sendMessage({
+        type: 'historyApply',
+        update: { creatorId: 'large', at: 1, catalog },
+      });
+      return { response, ms: performance.now() - startedAt };
+    });
+    expect(result.response).toEqual({ ok: true });
+    // content script が待つのをやめるのは 35 秒後
+    expect(result.ms).toBeLessThan(10_000);
+    const keys = await serviceWorker.evaluate(async () => Object.keys(await chrome.storage.local.get(null)));
+    expect(keys).toContain('fbdlHistory:large');
+    expect(keys.filter((key) => key.startsWith('fbdlDiag'))).toEqual([]);
   } finally {
     await closeSession(session);
   }

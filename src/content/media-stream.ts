@@ -75,6 +75,9 @@ export type MediaTransfer = {
   headMs: number;
   /** 応答ヘッダーを受け取ってから終わるまで。つなぎ直した取得では各接続の合計 */
   bodyMs: number;
+  /** 最後の接続で受け取った応答ヘッダー。受け取る前は 0 と null */
+  status: number;
+  retryAfter: string | null;
   /** 受け取った本文のバイト数。つなぎ直しで捨てた分も含む */
   bytes: number;
   resumes: number;
@@ -144,12 +147,16 @@ export async function fetchMediaViaPort(
     let headAt: number | null = null;
     if (transfer) {
       transfer.stage = 'head';
+      transfer.status = 0;
+      transfer.retryAfter = null;
       transfer.relayMs = null;
     }
     const outcome = await streamOnce(url, received, validator, signal, deps, {
-      onHead: () => {
+      onHead: (status, retryAfter) => {
         headAt = performance.now();
         if (!transfer) return;
+        transfer.status = status;
+        transfer.retryAfter = retryAfter;
         transfer.stage = 'body';
         transfer.headMs += headAt - startedAt;
       },
@@ -225,7 +232,7 @@ function pickValidator(etag: string | null, lastModified: string | null): string
 }
 
 type StreamCallbacks = {
-  onHead: () => void;
+  onHead: (status: number, retryAfter: string | null) => void;
   onRelayTime: (ms: number) => void;
   /** 全体長を確定する (初回の Content-Length / 206 の Content-Range total) */
   setExpectedTotal: (total: number) => void;
@@ -306,7 +313,7 @@ function streamOnce(
           headSeen = true;
           status = Number.isFinite(message.status) ? message.status : 0;
           retryAfter = typeof message.retryAfter === 'string' ? message.retryAfter : null;
-          if (status !== 0) callbacks.onHead();
+          if (status !== 0) callbacks.onHead(status, retryAfter);
           if (!message.ok) {
             // fetch() 自体の失敗 (status 0) は transport、HTTP エラーは http
             finish(

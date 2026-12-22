@@ -130,6 +130,9 @@ describe('診断ログの保存 (Issue #78)', () => {
       if (restart) store = new DiagnosticsStore(area, undefined, bytes * 2);
       await store.append(unit(3000));
       expect((await store.exportUnits()).map(({ at }) => at)).toEqual([2000, 3000]);
+      // 遅れて届いた単位がいちばん古ければ、それを書かない
+      await store.append(unit(1500));
+      expect((await store.exportUnits()).map(({ at }) => at)).toEqual([2000, 3000]);
     }
   });
 

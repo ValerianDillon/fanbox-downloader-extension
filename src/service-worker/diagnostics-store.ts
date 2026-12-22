@@ -127,9 +127,12 @@ export class DiagnosticsStore {
     let remaining = total(index) + bytes;
     if (remaining > this.totalMaxBytes) {
       for (const oldKey of oldestFirst(index)) {
-        if (remaining <= this.totalMaxBytes) break;
+        const old = index.get(oldKey);
+        if (!old || remaining <= this.totalMaxBytes) break;
+        // 遅れて届いた単位がいちばん古い。それより新しいものは消さない
+        if (old.at > unit.at) return;
         evicted.push(oldKey);
-        remaining -= index.get(oldKey)?.bytes ?? 0;
+        remaining -= old.bytes;
       }
     }
     // 書いてから消すと、間に service worker が止まったときに上限を超えたまま残る

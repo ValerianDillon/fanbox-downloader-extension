@@ -58,9 +58,7 @@ export class ZipTrace {
   wrapHandle(handle: FileSystemFileHandle): FileSystemFileHandle {
     return {
       createWritable: async () => {
-        const createdAt = performance.now();
-        const writable = await handle.createWritable();
-        this.run.record('stage', { stage: 'create', ms: performance.now() - createdAt });
+        const writable = await this.timed('create', () => handle.createWritable());
         this.stage = 'write';
         return {
           write: async (data: Uint8Array<ArrayBuffer>) => {
@@ -74,14 +72,25 @@ export class ZipTrace {
           },
           close: async () => {
             this.stage = 'close';
-            const startedAt = performance.now();
-            await writable.close();
-            this.run.record('stage', { stage: 'close', ms: performance.now() - startedAt });
+            await this.timed('close', () => writable.close());
           },
           abort: (reason?: unknown) => writable.abort(reason),
         } as FileSystemWritableFileStream;
       },
     } as FileSystemFileHandle;
+  }
+
+  /** 失敗したときも、かかった時間を残す */
+  private async timed<T>(stage: 'create' | 'close', task: () => Promise<T>): Promise<T> {
+    const startedAt = performance.now();
+    let result: 'ok' | 'failed' = 'failed';
+    try {
+      const value = await task();
+      result = 'ok';
+      return value;
+    } finally {
+      this.run.record('stage', { stage, result, ms: performance.now() - startedAt });
+    }
   }
 
   /** 共有層が取得の結果を待った時間を測る。先に取得を終えていれば 0 に近い */
@@ -117,6 +126,8 @@ export class ZipTrace {
             transfer = {
               stage: 'head',
               reason: 'aborted',
+              status: 0,
+              retryAfter: null,
               headMs: 0,
               bodyMs: 0,
               bytes: 0,
@@ -134,8 +145,9 @@ export class ZipTrace {
               attempt,
               kind,
               host,
-              status: result?.status ?? null,
-              retryAfterSec: retryAfterSeconds(result?.retryAfter ?? null),
+              // 中断した取得には結果が無いが、応答ヘッダーは受け取っていることがある
+              status: result?.status ?? (transfer?.status || null),
+              retryAfterSec: retryAfterSeconds((result ?? transfer)?.retryAfter ?? null),
               waitMs: waitMs ?? performance.now() - beganAt,
               reason: result === null ? 'aborted' : (transfer?.reason ?? 'other'),
               headMs: transfer?.headMs ?? null,
