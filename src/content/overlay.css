@@ -20,8 +20,8 @@
   width: 420px;
   max-height: min(80vh, calc(100vh - 48px));
   overflow-y: auto;
-  /* Tab で移った入力欄が、上に残る見出し (43px) に隠れないようにする */
-  scroll-padding-top: 48px;
+  /* Tab で移った入力欄が、上に残る見出しに隠れないようにする。狭い窓では見出しが 2 行 (72px) になる */
+  scroll-padding-top: 80px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
   color: #333;
   font-size: 14px;
@@ -439,12 +439,14 @@
 .review-post-list label {
   margin: 0;
   padding: 6px 8px;
-  gap: 8px;
+  gap: 0 8px;
   align-items: baseline;
+  /* パネルを狭くしたときは、投稿の情報を題名の下に送る */
+  flex-wrap: wrap;
 }
 
 .review-post-title {
-  flex: 1;
+  flex: 1 1 160px;
   overflow-wrap: anywhere;
 }
 
@@ -453,7 +455,7 @@
 }
 
 .review-post-meta {
-  flex: none;
+  flex: 0 1 auto;
   font-size: 12px;
   color: #888;
 }

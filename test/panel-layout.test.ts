@@ -86,6 +86,10 @@ describe('resizeRect', () => {
     expect(resizeRect(low, 's', 0, -1, VIEWPORT)).toEqual(low);
     expect(resizeRect(low, 'n', 0, 1, VIEWPORT)).toEqual(low);
     expect(resizeRect(low, 's', 0, 1, VIEWPORT)).toEqual({ ...low, height: 240 });
+    // 下限まで広げる余白が無いときは、表示領域の縁で止める
+    expect(resizeRect({ ...low, top: 5 }, 'n', 0, -1, VIEWPORT)).toEqual({ ...low, top: 0, height: 165 });
+    const atBottom = { ...low, top: VIEWPORT.height - 165 };
+    expect(resizeRect(atBottom, 's', 0, 1, VIEWPORT)).toEqual({ ...atBottom, height: 165 });
     expect(resizeRect(low, 'nw', 0, -100, VIEWPORT)).toEqual({ ...low, top: 0, height: 260 });
   });
 

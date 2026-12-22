@@ -83,7 +83,8 @@ export function resizeRect(start: Rect, edge: ResizeEdge, dx: number, dy: number
  */
 function resizeLength(length: number, delta: number, min: number, max: number): number {
   if (length < min && delta <= 0) return length;
-  return clamp(length + delta, min, max);
+  // 下限までの余白が無いときは、表示領域の縁で止める
+  return clamp(length + delta, Math.min(min, max), max);
 }
 
 /** 保存した値を読む。読めない部分は、利用者が変えていないものとして扱う */

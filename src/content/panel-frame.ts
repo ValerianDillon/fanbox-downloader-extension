@@ -126,7 +126,7 @@ export class PanelFrame {
   /** 画面を切り替える。中身を空にし、途中のドラッグはそこまでの位置と大きさで終える */
   showScreen(kind: PanelKind): void {
     if (!this.panel) return;
-    this.endDrag();
+    this.interruptDrag();
     this.kind = kind;
     this.panel.className = kind === 'review' ? 'overlay-panel overlay-panel-wide' : 'overlay-panel';
     this.panel.innerHTML = '';
@@ -213,8 +213,14 @@ export class PanelFrame {
     if (!this.drag) return false;
     const { width, height } = this.viewport();
     if (width === this.drag.viewport.width && height === this.drag.viewport.height) return false;
-    this.endDrag();
+    this.interruptDrag();
     return true;
+  }
+
+  /** 離す前にドラッグを終える。この後の動きが分からないので、ダブルクリックの 1 回に数えない */
+  private interruptDrag(): void {
+    this.endDrag();
+    this.headingPresses = 0;
   }
 
   private endDrag(): void {

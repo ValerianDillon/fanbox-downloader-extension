@@ -164,8 +164,17 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     await page.mouse.up();
 
     // 切り替わるまでに動かした位置を覚えている
+    await expect.poll(saved).toMatchObject({ position: { left: reset.x - 10, top: reset.y - 10 } });
+
+    // 最小の幅でも、題名の幅が残り、投稿の一覧は横にあふれない
+    await drag(page, [switched.x + switched.width - 1, 400], [switched.x + 100, 400]);
+    expectBox(await boxOf(frame), { width: 320 });
+    expect((await boxOf(page.locator('.review-post-title').first())).width).toBeGreaterThan(150);
+    expect(await page.locator('.review-post-list').evaluate((list) => list.scrollWidth - list.clientWidth)).toBe(0);
+
+    // 幅を変えると、見えていた位置を覚える。ほかの画面の大きさは変わらない
     await openPanel(page);
-    await expect.poll(async () => (await boxOf(frame)).x).toBe(reset.x - 10);
+    await expect.poll(async () => (await boxOf(frame)).x).toBe(switched.x);
     expectBox(await boxOf(frame), { y: reset.y - 10, width: 468 });
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
@@ -202,11 +211,14 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     // 低くしたパネルの中を Shift+Tab で戻っても、移った先は見出しに隠れない
     await drag(page, [600, box.y + box.height - 1], [600, box.y + 239]);
     expectBox(await boxOf(overlay.locator('.overlay-frame')), { height: 240 });
-    await overlay.getByRole('button', { name: '閉じる' }).focus();
-    for (let i = 0; i < 5; i++) {
-      await page.keyboard.press('Shift+Tab');
-      const heading = await boxOf(overlay.locator('h2'));
-      expect((await boxOf(overlay.locator(':focus'))).y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+    for (const width of [1200, 250]) {
+      await page.setViewportSize({ width, height: 280 });
+      await overlay.getByRole('button', { name: '閉じる' }).focus();
+      for (let i = 0; i < 5; i++) {
+        await page.keyboard.press('Shift+Tab');
+        const heading = await boxOf(overlay.locator('h2'));
+        expect((await boxOf(overlay.locator(':focus'))).y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+      }
     }
     await page.mouse.click(5, 5);
     await expect(overlay.locator('.overlay-backdrop')).toHaveCount(0);
@@ -297,6 +309,11 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     await page.setViewportSize({ width: 500, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).x).toBe(62);
     await page.mouse.up();
+    // この 1 回は、ダブルクリックの 1 回に数えない
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(100);
+    expectBox(await boxOf(frame), { x: 62, y: 200, width: 438 });
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).y).toBe(200);
 
