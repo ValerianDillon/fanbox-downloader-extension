@@ -7,6 +7,7 @@ import {
 } from 'download-helper/fanbox-collector';
 
 import type { CreatorHistory } from '../../history-record';
+import { type DiagRun, NO_DIAG_RUN } from '../diagnostics';
 import { canSkipPostInfo, prepareHistoryPlan } from '../history-plan';
 import {
   ApiSession,
@@ -195,6 +196,7 @@ function listFingerprint(revision: string | null, post: PostListItemCandidate): 
  * @param skipPreviouslySaved 前回保存済みの投稿の `post.info` を省くか。
  *   `false` にすると全件を取得するが、**凍結名は据え置く** — 「再取得する」と
  *   「過去に割り当てた名前を忘れる」は別の要求である
+ * @param run 診断ログの記録先
  */
 export async function collect(
   creatorId: string,
@@ -204,9 +206,10 @@ export async function collect(
   signal: AbortSignal,
   history?: CreatorHistory | null,
   skipPreviouslySaved = true,
+  run: DiagRun = NO_DIAG_RUN,
 ): Promise<CollectResult> {
   // レート制限の状態は収集ごとに持つ。前回引き上がった間隔を次の収集に持ち越さない
-  const api = new ApiSession(settings.apiIntervalMs ?? DEFAULT_API_RATE_LIMIT_MS);
+  const api = new ApiSession(settings.apiIntervalMs ?? DEFAULT_API_RATE_LIMIT_MS, undefined, run);
 
   // 別タブや直前のリロードで service worker 側に記録が残っていても、ここで明示的に
   // 事前取得する必要はない。最初のリクエストは service worker 側のゲートに弾かれ、

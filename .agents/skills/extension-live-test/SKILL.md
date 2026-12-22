@@ -1,6 +1,6 @@
 ---
 name: extension-live-test
-description: 実 FANBOX (https://www.fanbox.cc/) を相手に拡張を実ブラウザで動かし、agent-browser から操作して実機テストを行う。fixture ベースの smoke test (e2e/) では検証できない実サイトでの挙動を確認したいときに使う。「実機テスト」「実ブラウザ」「live test」「FANBOX で実際に動かす」「本番相当で確認」といった依頼で使用する。拡張がブラウザに蓄積した観測記録 (`chrome.storage.local` の `fbdlMediaAttempts`、メディア取得の試行記録) を読み出す・集計する・消す手順もここにある。「試行記録を見たい」「429 が出ているか確認したい」「fbdlMediaAttempts」といった依頼でも使用する (実機実行を伴わなくてよい)。
+description: 実 FANBOX (https://www.fanbox.cc/) を相手に拡張を実ブラウザで動かし、agent-browser から操作して実機テストを行う。fixture ベースの smoke test (e2e/) では検証できない実サイトでの挙動を確認したいときに使う。「実機テスト」「実ブラウザ」「live test」「FANBOX で実際に動かす」「本番相当で確認」といった依頼で使用する。拡張の診断ログ (`chrome.storage.local` の `fbdlDiag:`) を読み出す・集計する・消す手順もここにある。「診断ログを見たい」「429 が出ているか確認したい」「fbdlDiag」といった依頼でも使用する (実機実行を伴わなくてよい)。
 ---
 
 # 拡張の実機テスト (実 FANBOX)
@@ -137,29 +137,28 @@ bun scripts/live-cdp-eval.ts sw "(()=>{if(globalThis.__fbdlProbe)return{already:
 
 - 記録するのは URL だけで、拡張の挙動は変えない
 - **service worker が再起動するとパッチごと消える。** 計測の直前に `!!globalThis.__fbdlProbe` を確かめ、消えていれば入れ直す
-- ZIP フェーズのメディア取得は `api.fanbox.cc` を通らないのでこの記録には現れない (そちらは `fbdlMediaAttempts`)
+- ZIP フェーズのメディア取得は `api.fanbox.cc` を通らないのでこの記録には現れない (そちらは診断ログに残る)
 
-## メディア取得の試行記録を読む (Issue #51 の観測)
+## 診断ログを読む
 
-ZIP フェーズの取得試行は `chrome.storage.local` の `fbdlMediaAttempts` に蓄積される (ホスト / ステータス / `Retry-After` / 種別 / 時刻、上限 2000 件)。
-`downloads.fanbox.cc` や `*.pximg.net` で 429 が出ているかを見るための観測データで、実機実行の直後だけでなく日常利用で貯まったぶんも同じ場所にある。
-
-読み出す先は 2 つある。**日常利用のブラウザ**なら `chrome://extensions` から拡張の「Service Worker」の devtools を開き、下の式をコンソールで実行する。
-**実機テスト用プロファイル** (このランチャーで起動した方) なら、下のコマンドで同じ式を service worker に送る (この節のためだけにランチャーを起動してもよい。ページ操作は不要)。
+エラー、API の要求、メディアの取得、ZIP の書き込みにかかった時間は、設定画面の「診断ログを記録する」をオンにした後に始めた収集から残る。
+**日常利用のブラウザ**では、設定画面の「診断ログを書き出す」で JSON を保存する。
+**実機テスト用プロファイル** (このランチャーで起動した方) では、設定画面でオンにした後、下のコマンドで service worker から読む。
 
 ```
-bun scripts/live-cdp-eval.ts sw "chrome.storage.local.get('fbdlMediaAttempts')"
+bun scripts/live-cdp-eval.ts sw "(async()=>{const r=await chrome.storage.local.get(null);return Object.entries(r).filter(([k])=>k.startsWith('fbdlDiag:')).map(([,v])=>v).sort((a,b)=>a.at-b.at)})()"
 ```
 
-集計だけしたいときは service worker 側で絞ってから返す。
+メディアの取得だけを集計するときは、service worker 側で絞ってから返す。
 
 ```
-bun scripts/live-cdp-eval.ts sw "(async()=>{const r=await chrome.storage.local.get('fbdlMediaAttempts');const a=r.fbdlMediaAttempts??[];return {total:a.length, byStatus:a.reduce((m,x)=>(m[x.status]=(m[x.status]??0)+1,m),{}), hosts:[...new Set(a.map(x=>x.host))]};})()"
+bun scripts/live-cdp-eval.ts sw "(async()=>{const r=await chrome.storage.local.get(null);const m=Object.entries(r).filter(([k])=>k.startsWith('fbdlDiag:')).flatMap(([,v])=>v.events).filter(e=>e.type==='media');return {total:m.length, byStatus:m.reduce((c,x)=>(c[x.status]=(c[x.status]??0)+1,c),{}), hosts:[...new Set(m.map(x=>x.host))]};})()"
 ```
 
-記録を消すときは `chrome.storage.local.remove('fbdlMediaAttempts')`。
+記録を消すときは設定画面の「診断ログを消す」を使う。
+service worker から直接キーを消すと、service worker が覚えている大きさと合わなくなる。
 
-記録は蓄積先も内容も拡張の実装 (`src/content/media-attempt-log.ts`) 側の契約なので、何を保存しているか・なぜそこに置くかは `.claude/rules/media-attempts.md` を参照する。
+記録する値と時間の意味は `.claude/rules/diagnostics.md` にある。
 
 ## 実機では再現できない経路 (バックオフ待機)
 

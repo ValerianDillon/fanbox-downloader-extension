@@ -40,7 +40,7 @@ export const HISTORY_KEY_PREFIX = 'fbdlHistory:';
 /**
  * 履歴に使ってよい合計バイト数。
  *
- * `chrome.storage.local` の既定容量は 10 MiB で、Issue #51 の観測記録 (`fbdlMediaAttempts`) と
+ * `chrome.storage.local` の既定容量は 10 MiB で、診断ログ (`diagnostics-record.ts`) と
  * 共有する。余裕を残して 8 MiB を上限とし、超えたら creator 単位で古い方から捨てる。
  * `unlimitedStorage` を足すかは実測してから決める。
  */

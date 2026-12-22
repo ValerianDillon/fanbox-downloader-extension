@@ -346,3 +346,9 @@
   border: none;
   overflow-wrap: anywhere;
 }
+
+.diagnostics-section {
+  margin: 12px 0;
+  padding-top: 12px;
+  border-top: 1px solid #e0e0e0;
+}

@@ -5,6 +5,9 @@
  */
 declare const __FBDL_TEST__: boolean;
 
+/** ビルドの出力のハッシュ (scripts/build.ts)。`bun test` では定義されない */
+declare const __FBDL_BUILD_ID__: string;
+
 /**
  * bun build の `with { type: 'text' }` インポート。
  * CSS を文字列として読み込み、shadow DOM に流し込むために使う。

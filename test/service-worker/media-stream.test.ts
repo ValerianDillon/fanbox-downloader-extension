@@ -172,7 +172,7 @@ describe('streamMedia', () => {
     // 本文は chunkBytes × 2 + 端数なので、chunkBytes ちょうど × 2 + 端数の 3 メッセージに分かれる。
     // read() が返す断片の大きさ (ここでは 7 分割) には依存しない
     expect(chunkSizes(messages)).toEqual([SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES, 12]);
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length, relayMs: expect.any(Number) });
     expect(concatChunks(messages)).toEqual(body);
     // credentials: include で fetch し、offset 0 では Range を付けない
     expect(seen[0].credentials).toBe('include');
@@ -191,7 +191,7 @@ describe('streamMedia', () => {
     );
     expect(chunkSizes(messages)).toEqual([SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES, SMALL_CHUNK_BYTES / 2]);
     expect(concatChunks(messages)).toEqual(body);
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length, relayMs: expect.any(Number) });
   });
 
   test(
@@ -207,7 +207,7 @@ describe('streamMedia', () => {
       );
       expect(chunkSizes(messages)).toEqual([CHUNK_BYTES, 1]);
       expect(Buffer.compare(concatChunks(messages), body)).toBe(0);
-      expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length });
+      expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: body.length, relayMs: expect.any(Number) });
     },
     REAL_SIZE_TIMEOUT_MS,
   );
@@ -237,7 +237,7 @@ describe('streamMedia', () => {
       contentRange: 'bytes 40-99/100',
     });
     expect(concatChunks(messages)).toEqual(body.subarray(40));
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 60 });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 60, relayMs: expect.any(Number) });
   });
 
   test('0 バイトの本文は chunk なしで end (bytes 0) を送る', async () => {
@@ -248,7 +248,7 @@ describe('streamMedia', () => {
       depsWith(async () => fakeResponse({ status: 200, headers: { 'Content-Length': '0' }, body: new Uint8Array() })),
     );
     expect(messages.map((m) => m.type)).toEqual(['head', 'end']);
-    expect(messages[1]).toEqual({ type: 'end', bytes: 0 });
+    expect(messages[1]).toEqual({ type: 'end', bytes: 0, relayMs: expect.any(Number) });
   });
 
   test('429 は ok:false, status:429, Retry-After を head に載せ、本文は送らない', async () => {
@@ -415,7 +415,7 @@ describe('streamMedia', () => {
     releaseFetch(fakeResponse({ status: 200, headers: { 'Content-Length': '0' }, body: new Uint8Array() }));
     await done;
     expect(messages.some((m) => m.type === 'head')).toBe(true);
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 0 });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 0, relayMs: expect.any(Number) });
   });
 
   test('本文の到着間隔が空いて pending が空でも、ping で Port 上の活動を維持する', async () => {
@@ -456,7 +456,7 @@ describe('streamMedia', () => {
     expect(messages.map((m) => m.type)).toEqual(['head', 'chunk', 'ping']);
     release();
     await done;
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000 });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000, relayMs: expect.any(Number) });
   });
 
   test('read() がブロック中でも、溜まっているぶんを FLUSH_INTERVAL_MS ごとに実時間タイマーで送る (idle timer リセット)', async () => {
@@ -507,6 +507,6 @@ describe('streamMedia', () => {
     // ブロックを解放してストリームを終端させる
     release();
     await done;
-    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000 });
+    expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 1000, relayMs: expect.any(Number) });
   });
 });

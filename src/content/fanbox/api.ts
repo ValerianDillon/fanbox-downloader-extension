@@ -16,7 +16,10 @@ import type {
   PostPaginationResponse,
   TagsResponse,
 } from 'download-helper/fanbox-collector';
+import { type DiagFields, toDiagWord } from '../../diagnostics-record';
+import { type DiagRun, NO_DIAG_RUN } from '../diagnostics';
 import { sendMessageAbortable } from '../messaging';
+import { retryAfterSeconds } from '../zip-trace';
 
 // レート制御そのものは共有層が持つが、利用側は FANBOX の取得口ごしに扱うので再 export する
 export { HttpError, RateLimitExhaustedError, ResponseParseError, TransportExhaustedError };
@@ -270,14 +273,57 @@ export function createChromeProxyTransport(): Transport {
 }
 
 /**
+ * 要求 1 回ごとに、レート制御で待った時間と応答までの時間を記録する (Issue #78)。
+ * 待った時間は、待ち終えたものだけを、次の要求の分として数える。
+ */
+function createTracedSession(intervalMs: number, transport: Transport, run: DiagRun): RateLimitedSession {
+  let waitedMs = 0;
+  const traced: Transport = async (url, signal) => {
+    const api = toDiagWord(/^https:\/\/api\.fanbox\.cc\/([\w.]+)/.exec(url)?.[1] ?? '');
+    const waitMs = waitedMs;
+    waitedMs = 0;
+    const startedAt = performance.now();
+    const record = (fields: DiagFields) =>
+      run.record('api', { api, waitMs, ms: performance.now() - startedAt, ...fields });
+    try {
+      const result = await transport(url, signal);
+      if (result.kind === 'response') {
+        record({ result: 'response', status: result.status, retryAfterSec: retryAfterSeconds(result.retryAfter) });
+      } else {
+        record({ result: result.kind === 'deferred' ? 'deferred' : 'no-response' });
+      }
+      return result;
+    } catch (e) {
+      record({ result: 'aborted' });
+      throw e;
+    }
+  };
+  return new RateLimitedSession(intervalMs, traced, {
+    sleep: async (ms) => {
+      const startedAt = performance.now();
+      await new Promise<void>((resolve) => setTimeout(resolve, ms));
+      waitedMs += performance.now() - startedAt;
+    },
+    now: () => Date.now(),
+  });
+}
+
+/**
  * FANBOX API の取得口。レート制御そのものは download-helper の共有セッションが担い、
  * ここは FANBOX 固有の URL 組み立てとレスポンス検証だけを持つ。
  */
 export class ApiSession {
   private readonly session: RateLimitedSession;
 
-  constructor(intervalMs: number = DEFAULT_API_RATE_LIMIT_MS, transport: Transport = createChromeProxyTransport()) {
-    this.session = new RateLimitedSession(Math.max(intervalMs, MIN_RATE_LIMIT_MS), transport);
+  constructor(
+    intervalMs: number = DEFAULT_API_RATE_LIMIT_MS,
+    transport: Transport = createChromeProxyTransport(),
+    private readonly run: DiagRun = NO_DIAG_RUN,
+  ) {
+    const interval = Math.max(intervalMs, MIN_RATE_LIMIT_MS);
+    this.session = run.active
+      ? createTracedSession(interval, transport, run)
+      : new RateLimitedSession(interval, transport);
   }
 
   /** 現在の発行間隔。適応スロットルの検証用に公開する */
@@ -320,6 +366,7 @@ export class ApiSession {
       // 「プラン取得の失敗」として静かに握り潰されてしまうため再送出する。
       if (!(e instanceof HttpError || e instanceof ApiShapeError || e instanceof ResponseParseError)) throw e;
       console.error('プラン情報の取得に失敗:', e);
+      this.run.fail('plans', e);
       return [];
     }
   }
@@ -344,6 +391,7 @@ export class ApiSession {
       // fetchPlans と同じ理由・同じ方針 (JSDoc 参照)
       if (!(e instanceof HttpError || e instanceof ApiShapeError || e instanceof ResponseParseError)) throw e;
       console.error('タグ情報の取得に失敗:', e);
+      this.run.fail('tags', e);
       return [];
     }
   }

@@ -16,10 +16,11 @@ content script から Web Storage / IndexedDB を使うと FANBOX ページ側�
 
 **書き込みは service worker に一本化して直列化する。**
 拡張の service worker は 1 プロセスの単一スレッドなので、そこで直列化すれば全タブの書き込みが直列になる。
-content script 側の直列化は同一タブしか守れない (`media-attempt-log.ts` の `queue` が既にその限界を持つ)。
+content script 側の直列化は同一タブしか守れない。
 `navigator.locks` では解けない — Web Locks は origin で分割され、ページ origin の content script と拡張 origin の service worker でロックを共有できない。
 
 **キューは creator 単位ではなく 1 本。** 破棄の判断で全 creator を見るため、creator ごとに並行させると判断の材料が競合する。
+診断ログの書き込みも同じキューを優先度の低い仕事として通る (`diagnostics.md`)。
 
 **読みは用途で分ける。**
 差分判定に使う読み出しは service worker のキューを通す (`historyRead`)。
@@ -165,7 +166,7 @@ ZIP の保存先選択、生成、ZIP64 化のいずれかが失敗しても、�
 
 ## 容量
 
-`chrome.storage.local` の既定容量は Chrome 114 以降が 10 MiB、それ以前は 5 MiB で、Issue #51 の観測記録 (`fbdlMediaAttempts`) と共有する。
+`chrome.storage.local` の既定容量は Chrome 114 以降が 10 MiB、それ以前は 5 MiB で、診断ログ (`diagnostics.md`) と共有する。
 予算は実行時の `QUOTA_BYTES` から決める (`QUOTA_BYTES * 0.8` と 8 MiB の小さい方)。
 `unlimitedStorage` を足すかは実測してから決める。
 
@@ -175,7 +176,7 @@ ZIP の保存先選択、生成、ZIP64 化のいずれかが失敗しても、�
 
 **世代ごとの記録は、保存形式 1 より大きい。**
 世代が 1 つの投稿でも包みの分だけ大きく (投稿 1,250 件に画像 15 件ずつで約 1.5%)、編集の後に保存し直した投稿は世代の記録が世代の数だけ増え、投稿ごとに最大で `MAX_SAVED_GENERATIONS` 世代分になる。退避した名前は、名前を割り当てたアセットと採番規則のバージョンの組の数だけ別に増える。
-書き込む creator と履歴以外のキー (`fbdlMediaAttempts` など) は破棄の対象にしないので、他の creator の履歴を捨てても、書いた後の storage 全体が実際の上限を超える書き込みは失敗し、その差分は記録されない (誤りの向きは履歴が欠ける側)。
+書き込む creator の履歴は破棄の対象にしない (診断ログは、容量が足りなければ履歴を書く前にすべて消す) ので、他の creator の履歴を捨てても、書いた後の storage 全体が実際の上限を超える書き込みは失敗し、その差分は記録されない (誤りの向きは履歴が欠ける側)。
 保存形式 1 にも同じ限界があり、超える大きさが下がっただけである。
 予算を超えたときだけ記録を縮める形は採らない。縮めるかどうかが容量で決まるので、同じ差分の再送が、縮めた後の空いた容量に捨てた世代を戻し、記録と他の creator の破棄を変える (書き込みが冪等でなくなる)。
 

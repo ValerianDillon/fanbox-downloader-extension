@@ -1,3 +1,4 @@
+import { isDiagKey } from '../diagnostics-record';
 import {
   type CreatorHistory,
   type CreatorHistoryUpdate,
@@ -9,6 +10,7 @@ import {
   historyKeyFor,
   mergeCreatorHistory,
 } from '../history-record';
+import { StorageQueue } from './storage-queue';
 
 /**
  * `chrome.storage.local` のうち、このストアが使う操作だけを表す。
@@ -20,6 +22,11 @@ export type HistoryStorageArea = {
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string | string[]): Promise<void>;
 };
+
+/** Chrome 114 以降の `chrome.storage.local.QUOTA_BYTES` */
+const DEFAULT_QUOTA_BYTES = 10 * 1024 * 1024;
+/** 大きさは見積もりなので、容量いっぱいまでは使わせない */
+const QUOTA_SAFE_RATIO = 0.95;
 
 /** 破棄の判断に使う、保存済み 1 エントリの情報 */
 export type StoredEntry = {
@@ -40,8 +47,7 @@ export type StoredEntry = {
  * 差分ダウンロードの履歴を保持する (Issue #56)。
  *
  * **書き込みは service worker に一本化する。** 拡張の service worker は 1 プロセスの単一スレッドなので、
- * ここで直列化すれば全タブの書き込みが直列になる。content script 側で直列化しても他タブとは競合する
- * (`media-attempt-log.ts` の `queue` が既にその限界を持つ)。
+ * ここで直列化すれば全タブの書き込みが直列になる。content script 側で直列化しても他タブとは競合する。
  * `navigator.locks` では解けない — Web Locks は origin で分割され、ページ origin の content script と
  * 拡張 origin の service worker でロックを共有できない。
  *
@@ -57,17 +63,21 @@ export type StoredEntry = {
  * だからこそ 1 メッセージが単独で完結する (= 冪等な upsert である) 必要がある。
  */
 export class HistoryStore {
-  private queue: Promise<unknown> = Promise.resolve();
-
   /**
    * @param area 保存先
    * @param budgetBytes 履歴に使ってよい合計バイト数。
    *   `chrome.storage.local` の既定容量は Chrome 114 以降が 10 MiB、それ以前は 5 MiB なので、
    *   実行時の `QUOTA_BYTES` から決めた値を渡せるようにしてある。渡さなければ 10 MiB 前提の既定値を使う
+   * @param queue 診断ログと共有するキュー
+   * @param quotaBytes `chrome.storage.local` 全体の容量
+   * @param onDiagnosticsDropped 容量を空けるために診断ログを消したときに呼ぶ
    */
   constructor(
     private readonly area: HistoryStorageArea,
     private readonly budgetBytes: number = HISTORY_BUDGET_BYTES,
+    private readonly queue: StorageQueue = new StorageQueue(),
+    private readonly quotaBytes: number = DEFAULT_QUOTA_BYTES,
+    private readonly onDiagnosticsDropped: () => void = () => {},
   ) {}
 
   /** creator の履歴を読む。無い・読めない場合は null */
@@ -85,15 +95,28 @@ export class HistoryStore {
     return this.enqueue(() => this.area.remove(historyKeyFor(creatorId)));
   }
 
-  /** 直前の操作が終わるまで待ってから実行する (BackoffStore と同じパターン) */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(task, task);
-    // 失敗しても後続を止めない
-    this.queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    return this.queue.run('history', task);
+  }
+
+  /**
+   * 書いた後の全体が容量に近づくなら、診断ログを世代のキーごと消して譲る (Issue #78)。
+   *
+   * `set` が失敗してから消してやり直すと、失敗と再試行の時間が履歴の要求の待ち時間に加わる。
+   * 消せなくても履歴は書いてみる。
+   */
+  private async yieldQuota(all: Record<string, unknown>, items: Record<string, unknown>): Promise<void> {
+    const diagKeys = Object.keys(all).filter(isDiagKey);
+    if (diagKeys.length === 0) return;
+    let total = 0;
+    for (const [key, value] of Object.entries({ ...all, ...items })) total += estimateEntryBytes(key, value);
+    if (total <= this.quotaBytes * QUOTA_SAFE_RATIO) return;
+    try {
+      await this.area.remove(diagKeys);
+    } catch (e) {
+      console.warn('診断ログを消せませんでした:', e);
+    }
+    this.onDiagnosticsDropped();
   }
 
   private async readLocked(creatorId: string): Promise<CreatorHistory | null> {
@@ -130,6 +153,7 @@ export class HistoryStore {
     const { evicted } = evict(entries, key, this.budgetBytes);
     const items: Record<string, unknown> = { [key]: merged };
     for (const entry of evicted) items[entry.key] = null;
+    await this.yieldQuota(all, items);
     await this.area.set(items);
 
     // 空にしたキー自体の後片付け。失敗しても状態は一貫している (null は履歴が無いのと同じ) ので、

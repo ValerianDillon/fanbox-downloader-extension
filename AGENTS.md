@@ -35,7 +35,8 @@ Codexはファイルを編集する前に、各ruleのYAML frontmatterにある 
 | `history.md` | 差分ダウンロードの履歴の永続化 |
 | `media-stream.md` | メディア取得の分割転送 |
 | `api-rate-limit.md` | API のレート制御 |
-| `media-attempts.md` | ZIP フェーズのメディア取得の観測記録 |
+| `media-attempts.md` | ZIP フェーズのメディア取得の並列数と 429 の待機 |
+| `diagnostics.md` | 診断ログに入れてよい値、世代、保存履歴との優先順位 |
 | `fanbox-api.md` | FANBOX API の落とし穴と失敗の扱い |
 | `download-helper.md` | 共有層のアセットの identity と archive path、選択条件からの導出、picker より前の検証、ZIP のパス衝突 |
 | `fanbox-collector.md` | 共有層の `addByPostInfo` の検証境界 |

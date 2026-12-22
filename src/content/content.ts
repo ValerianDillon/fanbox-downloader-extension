@@ -1,3 +1,4 @@
+import { diagnostics } from './diagnostics';
 import { FabManager } from './fab';
 import { detectPage } from './fanbox/api';
 
@@ -14,6 +15,8 @@ function updateFab() {
     fabManager?.hide();
   }
 }
+
+diagnostics.start();
 
 // 初回実行
 updateFab();

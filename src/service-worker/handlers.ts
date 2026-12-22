@@ -1,7 +1,10 @@
 import { parseRetryAfterMs } from 'download-helper/api-session';
+import { type DiagResponse, decodeDiagMessage, LEGACY_MEDIA_ATTEMPTS_KEY } from '../diagnostics-record';
 import { decodeHistoryMessage, HISTORY_BUDGET_BYTES, type HistoryResponse } from '../history-record';
 import { BackoffStore } from './backoff-store';
+import { DiagnosticsStore } from './diagnostics-store';
 import { type HistoryStorageArea, HistoryStore } from './history-store';
+import { StorageQueue } from './storage-queue';
 
 /**
  * レート制限のバックオフ期限の SoT。
@@ -175,10 +178,29 @@ export async function handleFetchApi(
  * 生成を遅らせているのもそのためで、chrome のグローバルスタブなしにこのファイルを読み込める。
  */
 let historyStore: HistoryStore | undefined;
+let diagnosticsStore: DiagnosticsStore | undefined;
+const storageQueue = new StorageQueue();
+
+function getDiagnosticsStore(): DiagnosticsStore {
+  diagnosticsStore ??= new DiagnosticsStore(chrome.storage.local as unknown as HistoryStorageArea, storageQueue);
+  return diagnosticsStore;
+}
 
 function getHistoryStore(): HistoryStore {
-  historyStore ??= new HistoryStore(chrome.storage.local as unknown as HistoryStorageArea, historyBudgetBytes());
+  historyStore ??= new HistoryStore(
+    chrome.storage.local as unknown as HistoryStorageArea,
+    historyBudgetBytes(),
+    storageQueue,
+    storageQuotaBytes(),
+    () => getDiagnosticsStore().forget(),
+  );
   return historyStore;
+}
+
+/** `QUOTA_BYTES` を読めない環境では undefined */
+function storageQuotaBytes(): number | undefined {
+  const quota = chrome.storage.local.QUOTA_BYTES;
+  return typeof quota === 'number' && Number.isFinite(quota) && quota > 0 ? quota : undefined;
 }
 
 /**
@@ -189,9 +211,9 @@ function getHistoryStore(): HistoryStore {
  * `QUOTA_BYTES` を読めない環境では既定値に倒す (読めないことを理由に書き込みを止めない)。
  */
 function historyBudgetBytes(): number {
-  const quota = chrome.storage.local.QUOTA_BYTES;
-  if (typeof quota !== 'number' || !Number.isFinite(quota) || quota <= 0) return HISTORY_BUDGET_BYTES;
-  // Issue #51 の観測記録など、履歴以外のデータも同じ領域を使う
+  const quota = storageQuotaBytes();
+  if (quota === undefined) return HISTORY_BUDGET_BYTES;
+  // 履歴以外のデータも同じ領域を使う
   return Math.min(HISTORY_BUDGET_BYTES, Math.floor(quota * 0.8));
 }
 
@@ -229,5 +251,43 @@ export async function handleHistoryMessage(message: unknown): Promise<HistoryRes
   } catch (e) {
     console.warn('履歴の更新に失敗しました:', e);
     return { ok: false, error: String(e) };
+  }
+}
+
+/** 診断ログの要求を処理する (Issue #78)。失敗は応答に入れる */
+export async function handleDiagMessage(
+  message: unknown,
+  store: DiagnosticsStore = getDiagnosticsStore(),
+): Promise<DiagResponse> {
+  const decoded = decodeDiagMessage(message);
+  if (decoded === null) return { ok: false, error: '診断ログの要求として解釈できません' };
+  try {
+    switch (decoded.type) {
+      case 'diagAppend':
+        await store.append(decoded.unit);
+        return { ok: true };
+      case 'diagSetEnabled':
+        await store.setEnabled(decoded.on);
+        return { ok: true, status: await store.status() };
+      case 'diagClear':
+        await store.clear();
+        return { ok: true, status: await store.status() };
+      case 'diagStatus':
+        return { ok: true, status: await store.status() };
+      case 'diagExport':
+        return { ok: true, units: await store.exportUnits() };
+    }
+  } catch (e) {
+    console.warn('診断ログの操作に失敗しました:', e);
+    return { ok: false, error: String(e) };
+  }
+}
+
+/** 以前の試行記録を消す。残っていても害は無いので、失敗しても次の起動に任せる */
+export async function removeLegacyMediaAttempts(): Promise<void> {
+  try {
+    await storageQueue.run('diagnostics', () => chrome.storage.local.remove(LEGACY_MEDIA_ATTEMPTS_KEY));
+  } catch (e) {
+    console.warn('以前の試行記録を消せませんでした:', e);
   }
 }
