@@ -20,9 +20,9 @@ import { uint8ArrayToBase64 } from '../base64';
  * (bun 1.3.14、`minify: { syntax: true }` および `minify: true` の両方で確認、
  * cross-statement/cross-function な const 伝播は行われない)。そのため
  * publishTestState / resetTestState — data-fbdl-* の文字列リテラルを直接含み、
- * 本番ビルドで確実に消す必要がある — の 2 関数だけは、あえて `IS_TEST_BUILD` を経由せず
- * `typeof __FBDL_TEST__ !== 'undefined' && __FBDL_TEST__` を直接書く (この 2 箇所のみ
- * 許容する重複。scripts/build.ts の post-build 検証で実際に消えていることを検証済み)。
+ * 本番ビルドで確実に消す必要がある — と、createTestSaveHandle の中で属性を読む箇所は、あえて `IS_TEST_BUILD` を経由せず
+ * `typeof __FBDL_TEST__ !== 'undefined' && __FBDL_TEST__` を直接書く (data-fbdl-* を
+ * 直接含む箇所でだけ許容する重複。scripts/build.ts の post-build 検証で実際に消えていることを検証済み)。
  * それ以外の箇所 (SHADOW_ROOT_MODE、pickSaveHandle の分岐、wrapFetchFileForTest の分岐) は
  * data-fbdl 文字列を直接含まないか、あるいは値としてのみ使うため `IS_TEST_BUILD` を使ってよい
  * (畳み込まれず if 自体は残っても、実行時には正しく false 判定されるだけで実害がない)。
@@ -37,7 +37,8 @@ import { uint8ArrayToBase64 } from '../base64';
  *   (publishTestState / resetTestState / wrapFetchFileForTest) は関数内部で
  *   ガード節を持つ。本番ビルドでは中身が no-op ないし恒等関数になる。
  * - 呼び出し側で既に IS_TEST_BUILD 分岐の中からしか呼ばれない関数
- *   (createTestSaveHandle) は内部ガードを持たない (二重ガードにしない)。
+ *   (createTestSaveHandle) は内部ガードを持たない (二重ガードにしない)。ただし data-fbdl-* の
+ *   文字列リテラルを含む箇所は、本番ビルドから消すために囲む。
  */
 
 export const IS_TEST_BUILD = typeof __FBDL_TEST__ !== 'undefined' && __FBDL_TEST__;
@@ -84,6 +85,7 @@ export function resetTestState(): void {
       'zip-url',
       'zip-size',
       'zip-done',
+      'save-file-removed',
     ];
     for (const key of keys) {
       document.documentElement.removeAttribute(`data-fbdl-${key}`);
@@ -132,14 +134,20 @@ const ZIP_B64_PUBLISH_LIMIT = 8 * 1024 * 1024;
  * `shouldPublish` は close() の時点で評価する。ZIP の書き込みは中断されても最後まで走るので、
  * パネルを閉じて別の収集を始めた後に旧実行の close() が完了しうる。そのとき publish すると、
  * 新しい実行の観測状態に旧実行の ZIP が載る (resetTestState の後に publish されるため消えない)。
+ *
+ * ページの `<html>` に `data-fbdl-fail-save` があれば、書き込みを失敗させる (保存に失敗したときの画面の確認用)。
  * @param shouldPublish close() 時に観測状態を publish してよいかの判定。省略時は常に publish する
  */
 export function createTestSaveHandle(shouldPublish?: () => boolean): FileSystemFileHandle {
   const chunks: Uint8Array[] = [];
   const writable = {
     write: async (data: Uint8Array) => {
+      if (typeof __FBDL_TEST__ !== 'undefined' && __FBDL_TEST__) {
+        if (document.documentElement.hasAttribute('data-fbdl-fail-save')) throw new Error('テスト用の書き込みの失敗');
+      }
       chunks.push(new Uint8Array(data));
     },
+    abort: async () => {},
     close: async () => {
       if (shouldPublish && !shouldPublish()) return;
       const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
@@ -161,7 +169,11 @@ export function createTestSaveHandle(shouldPublish?: () => boolean): FileSystemF
       publishTestState({ 'zip-done': '1' });
     },
   };
-  return { createWritable: async () => writable } as unknown as FileSystemFileHandle;
+  return {
+    createWritable: async () => writable,
+    getFile: async () => ({ size: 0 }),
+    remove: async () => publishTestState({ 'save-file-removed': '1' }),
+  } as unknown as FileSystemFileHandle;
 }
 
 /**
