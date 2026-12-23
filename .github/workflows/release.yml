@@ -171,7 +171,7 @@ jobs:
         with:
           subject-path: release/${{ needs.build.outputs.asset_name }}
 
-  # 公開した Release は変更できないので、証明書を付けられなかった ZIP は公開しない。
+  # 公開した ZIP に、証明書がまだ無い期間が生じないように、attest の成功を待つ。
   release:
     name: Publish GitHub Release
     needs: [build, attest]
