@@ -25,6 +25,21 @@ Chrome Web Store には未公開。ローカルからサイドロードする。
 4. 「デベロッパーモード」を有効化する
 5. 「パッケージ化されていない拡張機能を読み込む」から、ZIP を展開したディレクトリを選択する
 
+### Release ZIP を検証する
+
+v3.1.0 より後のリリースの ZIP には、このリポジトリの GitHub Actions でビルドしたことを示す署名付きの証明書 (artifact attestation) が付く。
+ZIP を展開する前に [GitHub CLI](https://cli.github.com/) で検証すると、ZIP がこのリポジトリのリリース用 workflow で作られ、その後に書き換えられていないことを確認できる。
+`gh auth login` でログインし、`vX.Y.Z` をダウンロードしたバージョンに置き換えて実行する。
+
+```bash
+gh attestation verify fanbox-downloader-extension-vX.Y.Z.zip \
+  --repo ValerianDillon/fanbox-downloader-extension \
+  --signer-workflow ValerianDillon/fanbox-downloader-extension/.github/workflows/release.yml
+```
+
+検証に成功すると `Verification succeeded!` と表示される。
+v3.1.0 以前の ZIP には証明書が無く、このコマンドは失敗する。
+
 ### ソースからビルドする
 
 ```bash
