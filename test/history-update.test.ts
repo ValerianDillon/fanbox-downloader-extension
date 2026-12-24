@@ -256,6 +256,15 @@ describe('保存実績の組み立て', () => {
     ]);
   });
 
+  test.each([
+    true,
+    false,
+  ])('本文を選んだかどうか (%p) をそのまま bodyWritten に記録する (選ばなかった本文を保存済みとして、次回の選択から外さないため)。', (includeBody) => {
+    const textOnly = makeManifest([{ postId: 'p1', archiveDirectory: 'p1_dir', included: [] }], includeBody);
+
+    expect(buildSavedPosts(textOnly, [], new Map(), 'out.zip', SAVED_AT)[0].bodyWritten).toBe(includeBody);
+  });
+
   test('アセットを一つも持たない投稿にも実績を作る (本文だけの投稿で差分判定が一度も成立しなくなるため)。', () => {
     const textOnly = makeManifest([{ postId: 'p1', archiveDirectory: 'p1_dir', included: [] }]);
 

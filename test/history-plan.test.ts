@@ -381,6 +381,64 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
     ).toBe(true);
   });
 
+  const OTHER_REVISION = '2025-01-01T00:00:00+09:00';
+  // どの例も、名前の条件だけを崩し、ほかの条件はすべて保存済みの側にする
+  test.each<[string, CreatorHistory | null, string | null]>([
+    ['履歴が無い', null, REVISION],
+    ['一覧の updatedDatetime が読めない', makeHistory(), null],
+    ['カタログに投稿が無い', makeHistory({ catalog: [] }), REVISION],
+    ['カタログが完全でない', makeHistory({ catalog: [makeCatalog({ complete: false })] }), REVISION],
+    [
+      'カタログの updatedDatetime だけが違う',
+      makeHistory({ catalog: [makeCatalog({ updatedDatetime: OTHER_REVISION })] }),
+      REVISION,
+    ],
+    ['保存実績が無い', makeHistory({ saved: [] }), REVISION],
+    ['保存実績の revision だけが違う', makeHistory({ saved: [makeSaved({ revision: OTHER_REVISION })] }), REVISION],
+    ['保存実績の revision が分からない', makeHistory({ saved: [makeSaved({ revision: null })] }), REVISION],
+    [
+      '採番規則のバージョンが違う',
+      makeHistory({ saved: [makeSaved({ archiveFormatVersion: ARCHIVE_FORMAT_VERSION + 1 })] }),
+      REVISION,
+    ],
+  ])('%sなら保存済みにしない (保存していない投稿が選択から外れ、抜けに気付けなくなるため)。', (_name, history, listed) => {
+    for (const selection of [
+      { extensions: new Set(['.png']), includeCover: false, includeBody: false },
+      { extensions: new Set<string>(), includeCover: false, includeBody: true },
+    ]) {
+      expect(isPostSavedForSelection(makeHistory(), post, REVISION, selection)).toBe(true);
+      expect(isPostSavedForSelection(history, post, listed, selection)).toBe(false);
+    }
+  });
+
+  test('本文だけ、カバーだけの選択でも、その対象の実績で判定する', () => {
+    const none = { extensions: new Set<string>(), includeCover: false, includeBody: false };
+    const cover = makeSavedAsset({ kind: 'cover', assetId: undefined, archiveName: '002.jpg' });
+    const withCover = makeHistory({ saved: [makeSaved({ assets: [cover], bodyWritten: false })] });
+
+    expect(isPostSavedForSelection(withCover, post, REVISION, { ...none, includeCover: true })).toBe(true);
+    expect(isPostSavedForSelection(withCover, post, REVISION, { ...none, includeBody: true })).toBe(false);
+    // カバーの無い投稿では、カバーだけの選択に保存する対象が無く、ほかの対象があればカバーの実績を求めない
+    const { cover: _cover, ...withoutCover } = post;
+    expect(isPostSavedForSelection(withCover, withoutCover, REVISION, { ...none, includeCover: true })).toBe(false);
+    expect(
+      isPostSavedForSelection(makeHistory(), withoutCover, REVISION, {
+        ...none,
+        extensions: new Set(['.png']),
+        includeCover: true,
+      }),
+    ).toBe(true);
+  });
+
+  test('同じ種別の別のアセットの実績では保存済みにしない (投稿に後から足された画像の抜けに気付けなくなるため)。', () => {
+    const added = { ...post.files[0], key: { kind: 'image' as const, assetId: 'a3' } };
+    const selection = { extensions: new Set(['.png']), includeCover: false, includeBody: false };
+
+    expect(
+      isPostSavedForSelection(makeHistory(), { ...post, files: [post.files[0], added] }, REVISION, selection),
+    ).toBe(false);
+  });
+
   test('保存対象が一つも無い条件や世代が違う実績は保存済みにしない', () => {
     expect(
       isPostSavedForSelection(makeHistory(), post, REVISION, {
