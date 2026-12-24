@@ -50,7 +50,7 @@ export async function readCreatorHistory(creatorId: string): Promise<CreatorHist
  * **設定画面の表示用の読み出し (`readCreatorHistory`) とは分ける。**
  * こちらは `historyRemove` と同じキューを通るので、**別のタブが削除している最中でも、
  * 要求が届いた順に直列化される**。storage を直接引くとこの順序が保証されず、削除より後に
- * 始めた収集が削除前の履歴で `post.info` を省きうる (確認文の「次回は全件を取得します」に反する)。
+ * 始めた収集が、削除前の履歴から前回保存済みの判定と過去の archive 名を引き継ぎうる。
  *
  * 表示用まで往復にしないのは、パネルを開くたびに service worker の起動待ちが入るためである。
  * 表示が古くても実害は無い (省略の判断には使わない)。
