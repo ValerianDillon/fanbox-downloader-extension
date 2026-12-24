@@ -10,8 +10,11 @@ import { propertyRunsFromEnv } from './property-runs';
  * 応答するサーバーの種類と、接続ごとの故障の組み合わせに対する性質を確認する。
  *
  * サーバーは HTTP の規則に従うものだけを作る。`If-Range` が今のバージョンと一致したときだけ 206 を返し、
- * 一致しなければ全体を 200 で返す。Range に対応しないサーバーと、validator や長さを返さないサーバーも含む。
+ * 一致しなければ全体を 200 で返す。範囲が本文の外なら 416 を返す。
+ * Range に対応しないサーバーと、validator や長さを返さないサーバーも含む。
  * 接続ごとにバージョンを選び直すので、切断の間に中身が差し替わる入力もできる。
+ * 1 本の接続の故障は 1 つまでにする。chunk の欠落は終端の照合でしか見つからず、終端より前に切れる故障と
+ * 同じ接続で重なると検出できない。Port は送った順にメッセージを届けるので、この組み合わせは守る対象にしない。
  * 規則に従わない応答 (範囲の合わない 206 など) は例示テスト (`media-stream.test.ts`) が受け持つ。
  */
 
@@ -103,7 +106,10 @@ function respond(scenario: Scenario, connection: ConnectionSpec, init: RequestIn
 
   const start = Number(/^bytes=(\d+)-$/.exec(requested.Range ?? '')?.[1] ?? 0);
   const matches = requested['If-Range'] === undefined || requested['If-Range'] === validator?.value;
-  const partial = server.supportsRange && start > 0 && start < whole.length && matches;
+  const partial = server.supportsRange && start > 0 && matches;
+  if (partial && start >= whole.length) {
+    return { status: 416, ok: false, headers, body: null } as unknown as Response;
+  }
   const body = partial ? whole.subarray(start) : whole;
   if (partial) {
     headers.set('Content-Range', `bytes ${start}-${whole.length - 1}/${server.sendsTotal ? whole.length : '*'}`);
@@ -142,6 +148,8 @@ async function run(scenario: Scenario, abortAfter: number | null = null) {
   const fetchSignals: (AbortSignal | null)[] = [];
   const relays: Promise<void>[] = [];
   let delivered = 0;
+  /** 中断したときに転送中だったか (終端を受け取って Port を切った後の中断は false) */
+  let abortedInFlight = false;
 
   const connect = (): MediaClientPort => {
     const index = fetchSignals.push(null) - 1;
@@ -167,7 +175,10 @@ async function run(scenario: Scenario, abortAfter: number | null = null) {
       }
       for (const listener of clientMessage) listener(message);
       delivered++;
-      if (abortAfter !== null && delivered >= abortAfter) user.abort();
+      if (abortAfter !== null && delivered >= abortAfter && !user.signal.aborted) {
+        abortedInFlight = open;
+        user.abort();
+      }
       if (fault?.kind === 'drop' && chunks >= fault.after) close([...serverDisconnect, ...clientDisconnect]);
     };
     const serverPort: MediaStreamPort = {
@@ -199,7 +210,7 @@ async function run(scenario: Scenario, abortAfter: number | null = null) {
   const result = await fetchMediaViaPort(URL_, user.signal, { connect });
   await Promise.all(relays);
   const bytes = result?.blob ? new Uint8Array(await result.blob.arrayBuffer()) : null;
-  return { result, bytes, fetchSignals };
+  return { result, bytes, fetchSignals, abortedInFlight };
 }
 
 const same = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
@@ -250,6 +261,37 @@ describe('分割転送の両側をつないだ性質', () => {
     );
   });
 
+  test('最初の接続だけが本文の途中で切れたら、サーバーの種類によらず続きか先頭から受け取って成功する (再開できる取得を失敗にしないため)。', async () => {
+    let resumed = 0;
+    await fc.assert(
+      fc.asyncProperty(
+        scenarioArb(fc.constant(null), fc.constant(0)),
+        fc.integer({ min: 1, max: 3 }),
+        async (base, after) => {
+          const [first, ...rest] = base.connections;
+          const scenario = { ...base, connections: [{ ...first, fault: { kind: 'drop' as const, after } }, ...rest] };
+          const { result, bytes, fetchSignals } = await run(scenario);
+          // 全体を受け取った後、終端の前に切れた。範囲の外の要求になるので、取得をやり直すのは上位の再試行である
+          if (result?.status === 416) return;
+
+          expect(bytes !== null && same(scenario.versions[0], bytes)).toBe(true);
+          const { server } = scenario;
+          const canResume =
+            server.supportsRange &&
+            !server.compressed &&
+            (server.validator === 'etag' || server.validator === 'last-modified') &&
+            (server.sendsContentLength || server.sendsTotal);
+          if (!canResume || fetchSignals.length === 1) return;
+          resumed++;
+          // 続きを受け取れるサーバーでは、つなぎ直しは 1 回で済む
+          expect(fetchSignals).toHaveLength(2);
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+    expect(resumed).toBeGreaterThan(0);
+  });
+
   test('利用者が中断したら null を返し、進行中の fetch も止める (キャンセルの後に転送を続けないため)。', async () => {
     let abortedRuns = 0;
     await fc.assert(
@@ -257,13 +299,10 @@ describe('分割転送の両側をつないだ性質', () => {
         scenarioArb(fc.option(faultArb, { nil: null, freq: 2 }), fc.constantFrom(0, 0, 0, 1)),
         fc.integer({ min: 1, max: 6 }),
         async (scenario, abortAfter) => {
-          const { result, bytes, fetchSignals } = await run(scenario, abortAfter);
-          if (result !== null) {
-            // 中断より先に取得が終わった入力では、中断の無いときと同じ約束だけを確認する
-            if (bytes !== null) expect(scenario.versions.some((version) => same(version, bytes))).toBe(true);
-            return;
-          }
+          const { result, fetchSignals, abortedInFlight } = await run(scenario, abortAfter);
+          if (!abortedInFlight) return;
           abortedRuns++;
+          expect(result).toBeNull();
           expect(fetchSignals.every((signal) => signal === null || signal.aborted)).toBe(true);
         },
       ),

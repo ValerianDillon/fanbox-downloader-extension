@@ -263,7 +263,7 @@ describe('streamMedia', () => {
       }),
     );
 
-    expect((seen[0].headers as Record<string, string | undefined>)['If-Range'] ?? null).toEqual(expected);
+    expect(new Headers(seen[0].headers).get('If-Range')).toEqual(expected);
   });
 
   test('本文の無い成功応答では end (bytes 0) を送り、定期送信を止める (content script が終端を待ち続けないため)。', async () => {

@@ -105,7 +105,8 @@ type StreamOutcome =
  * サーバは 200 (全体) を返し、先頭から取り直す (旧本文 prefix + 新本文 suffix の結合を防ぐ)。
  * - 206 かつ Content-Range が要求 offset と一致 → 続きとして受け取り、Content-Range の total を全体長に採用する
  * - 200 (サーバが Range を無視 / If-Range 不一致) → 受信済みのぶんを捨てて先頭から受け直す
- * - それ以外の成功 (204 等) や不一致な 206 → 失敗として上位の再試行に委ねる
+ * - 不一致な 206 → 失敗として上位の再試行に委ねる
+ * - それ以外の成功 (204 等) → 受信済みのぶんを捨てて先頭から取り直す
  *
  * `downloads.fanbox.cc` は Range に対応する (206 + `Accept-Ranges: bytes`) が ETag も Last-Modified も
  * 返さない (実測 2026-08-16)。そのため実サイトでは validator 無しの分岐に入り、Range 再開は行われず
@@ -116,7 +117,9 @@ type StreamOutcome =
  * 先頭から一度も途切れず受け切った (baseOffset === 0) ときだけ成功とみなす (途中から再開したのに
  * 全体長を確認できないケースは、欠落を検出できないので成功にしない)。各 Port の `end.bytes` も
  * 受信数と突き合わせる。いずれの不一致も通信失敗 (transport) として扱い、欠けたファイルを ZIP に入れない。
- * 不一致で終わった接続の受信分は再開に使わない。
+ * 不一致が見つかった接続の受信分は再開に使わない。
+ * 照合は終端で行うので、終端より前に切れた接続の受信分は、先頭から途切れずに届いたものとして扱う
+ * (runtime の Port は、つながっている間は送った順にメッセージを届ける)。
  *
  * メモリ: chunk ごとに Blob 化して配列に持ち、最後に 1 つの Blob に結合する。JS ヒープに本文全体を
  * 置かない (Blob の実体はブラウザ側で管理され、必要ならディスクに退避される)。
@@ -206,11 +209,11 @@ export async function fetchMediaViaPort(
           if (validator === null || !resumable || outcome.reason === 'mismatch') {
             // validator が無いと Range 再開は世代混在 (旧 prefix + 新 suffix) を検出できず、
             // 非 identity Content-Encoding では offset (展開後バイト数) が符号化表現に対する Range と
-            // 対応しない。長さの不一致で終わった接続では、受信分のどこかが欠けているかもしれず、続きを足して
-            // 合計が合っても壊れた本文になる。どの場合も受信済みを捨てて先頭から取り直す
+            // 対応しない。応答や受信分が宣言と合わなかった接続 (mismatch) では、受信分のどこかが欠けている
+            // かもしれず、続きを足して合計が合っても壊れた本文になる。どの場合も受信済みを捨てて先頭から取り直す
             // (単一ストリームは常に単一表現なので混在しない)。
             discard();
-            console.warn(`Range 再開できないため先頭から取り直します (${resumes}/${MAX_RESUMES}): ${url}`);
+            console.warn(`受信済みのぶんを再開に使えないため先頭から取り直します (${resumes}/${MAX_RESUMES}): ${url}`);
           } else {
             console.warn(
               `メディア転送が切断されたため ${received} バイト目から再開します (${resumes}/${MAX_RESUMES}): ${url}`,
