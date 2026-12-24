@@ -116,6 +116,7 @@ type StreamOutcome =
  * 先頭から一度も途切れず受け切った (baseOffset === 0) ときだけ成功とみなす (途中から再開したのに
  * 全体長を確認できないケースは、欠落を検出できないので成功にしない)。各 Port の `end.bytes` も
  * 受信数と突き合わせる。いずれの不一致も通信失敗 (transport) として扱い、欠けたファイルを ZIP に入れない。
+ * 不一致で終わった接続の受信分は再開に使わない。
  *
  * メモリ: chunk ごとに Blob 化して配列に持ち、最後に 1 つの Blob に結合する。JS ヒープに本文全体を
  * 置かない (Blob の実体はブラウザ側で管理され、必要ならディスクに退避される)。
@@ -202,10 +203,11 @@ export async function fetchMediaViaPort(
         if (received > 0 && resumes < MAX_RESUMES) {
           resumes++;
           if (transfer) transfer.resumes = resumes;
-          if (validator === null || !resumable) {
+          if (validator === null || !resumable || outcome.reason === 'mismatch') {
             // validator が無いと Range 再開は世代混在 (旧 prefix + 新 suffix) を検出できず、
             // 非 identity Content-Encoding では offset (展開後バイト数) が符号化表現に対する Range と
-            // 対応しない。どちらの場合も受信済みを捨てて先頭から取り直す
+            // 対応しない。長さの不一致で終わった接続では、受信分のどこかが欠けているかもしれず、続きを足して
+            // 合計が合っても壊れた本文になる。どの場合も受信済みを捨てて先頭から取り直す
             // (単一ストリームは常に単一表現なので混在しない)。
             discard();
             console.warn(`Range 再開できないため先頭から取り直します (${resumes}/${MAX_RESUMES}): ${url}`);
