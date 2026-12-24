@@ -105,8 +105,11 @@ jobs:
             exit 1
           fi
 
+      # 実行に要るライブラリは runner の image に入っているので --with-deps を付けない。
+      # 付けると apt の索引とフォントを取得し、配信元が遅い日に 2 分以上かかる。
+      # e2e は channel: 'chromium' だけを使うので、headless shell も取得しない。
       - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --no-shell chromium
 
       - name: Smoke test
         run: bun run test:smoke
