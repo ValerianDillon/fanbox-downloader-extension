@@ -11,13 +11,11 @@ import { type DiagRun, NO_DIAG_RUN } from '../diagnostics';
 import { canSkipPostInfo, prepareHistoryPlan } from '../history-plan';
 import {
   ApiSession,
-  ApiShapeError,
   DEFAULT_API_RATE_LIMIT_MS,
   decodeListedUpdatedDatetime,
   decodePostInfoUpdatedDatetime,
   HttpError,
   RateLimitExhaustedError,
-  ResponseParseError,
   TransportExhaustedError,
 } from './api';
 
@@ -90,12 +88,6 @@ export type CollectResult = {
    * 独立した追加バッチであって、展開先に適用するパッチではない)。
    */
   skippedByHistoryPostIds: ReadonlySet<string>;
-  /**
-   * `post.info` の取得が HttpError で終わった投稿。
-   * 「前回失敗した分だけ再試行する」の対象になる。件数ではなく集合で持つ理由は
-   * `PostFailureCounts.apiFailed` のコメントを参照。
-   */
-  apiFailedPostIds: ReadonlySet<string>;
   /**
    * 収集を終えた時刻 (epoch ms)。
    *
@@ -194,7 +186,7 @@ function listFingerprint(revision: string | null, post: PostListItemCandidate): 
  * @param history 差分ダウンロードの履歴 (Issue #56)。凍結名は `skipPreviouslySaved` に
  *   関わらずこれを使う
  * @param skipPreviouslySaved 前回保存済みの投稿の `post.info` を省くか。
- *   `false` にすると全件を取得するが、**凍結名は据え置く** — 「再取得する」と
+ *   省かないときも**凍結名は据え置く** — 「再取得する」と
  *   「過去に割り当てた名前を忘れる」は別の要求である
  * @param run 診断ログの記録先
  */
@@ -205,7 +197,7 @@ export async function collect(
   onProgress: ProgressCallback,
   signal: AbortSignal,
   history?: CreatorHistory | null,
-  skipPreviouslySaved = true,
+  skipPreviouslySaved = false,
   run: DiagRun = NO_DIAG_RUN,
 ): Promise<CollectResult> {
   // レート制限の状態は収集ごとに持つ。前回引き上がった間隔を次の収集に持ち越さない
@@ -245,7 +237,6 @@ export async function collect(
   let failedPageCount = 0;
   let stoppedReason: CollectResult['stoppedReason'];
   let listedRevisions: ReadonlyMap<string, string | null> = new Map();
-  let apiFailedPostIds: ReadonlySet<string> = new Set();
   let skippedByHistoryPostIds: ReadonlySet<string> = new Set();
   let completedFullScan = false;
   let limited = false;
@@ -256,21 +247,10 @@ export async function collect(
       if (applyAddResult(result, postFailures) === 'added') addedPostCount++;
     } catch (e) {
       if (signal.aborted) throw e;
-      // 単一投稿モードで枯渇したなら取り込めたものは無いので、打ち切りではなくエラーにする。
-      // 形状/本文の不一致 (ApiShapeError/PostBodyInvalidError) も投稿単位の失敗に丸めない
-      if (
-        e instanceof ApiShapeError ||
-        e instanceof ResponseParseError ||
-        e instanceof PostBodyInvalidError ||
-        e instanceof RateLimitExhaustedError ||
-        e instanceof TransportExhaustedError
-      ) {
-        throw e;
-      }
-      // HttpError だけを投稿単位の失敗として数える。通信の失敗は再試行を経て枯渇として
-      // 伝播し、そこで収集を止める (残りを要求し続けると、非可視の 429 だった場合に危険)。それ以外
-      // (想定外の例外) を握りつぶすと、こちらのバグが「取得に失敗した投稿」として
-      // 静かに握り潰されてしまう
+      // HttpError だけを投稿単位の失敗として数える。
+      // 枯渇は、単一投稿モードでは取り込めたものが無いので、打ち切りではなくエラーにする。
+      // 形状や本文の不一致 (仕様変更) と想定外の例外 (こちらのバグ) も、丸めると
+      // 「取得に失敗した投稿」に紛れて気付けない
       if (!(e instanceof HttpError)) throw e;
       console.error(`投稿情報の取得に失敗 (postId: ${postId}):`, e);
       postFailures.apiFailed++;
@@ -288,7 +268,6 @@ export async function collect(
     postFailures = collected.postFailures;
     failedPageCount = collected.failedPageCount;
     listedRevisions = collected.listedRevisions;
-    apiFailedPostIds = collected.apiFailedPostIds;
     skippedByHistoryPostIds = collected.skippedByHistoryPostIds;
     completedFullScan = collected.completedFullScan;
     limited = collected.limited;
@@ -312,7 +291,6 @@ export async function collect(
     failedPageCount,
     stoppedReason,
     listedRevisions,
-    apiFailedPostIds,
     skippedByHistoryPostIds,
     collectedAt: Date.now(),
     scannedCreator: postId === undefined,
@@ -325,12 +303,13 @@ export async function collect(
   };
 }
 
+type ListOnlyDecision = 'ignored-free' | 'restricted' | 'history-skipped';
+
 type CreatorCollectCounts = {
   addedPostCount: number;
   postFailures: PostFailureCounts;
   failedPageCount: number;
   listedRevisions: ReadonlyMap<string, string | null>;
-  apiFailedPostIds: ReadonlySet<string>;
   skippedByHistoryPostIds: ReadonlySet<string>;
   /** 投稿一覧の全ページを走査し終えたか */
   completedFullScan: boolean;
@@ -352,19 +331,9 @@ async function getItemsByCreator(
     urls = await api.fetchPaginatedPosts(downloadManage.userId, signal);
   } catch (e) {
     console.error('投稿一覧の取得に失敗:', e);
-    // 形状エラーと枯渇は原因が特定できているので、汎用の文言に潰さずそのまま伝える
-    if (
-      e instanceof ApiShapeError ||
-      e instanceof ResponseParseError ||
-      e instanceof RateLimitExhaustedError ||
-      e instanceof TransportExhaustedError
-    ) {
-      throw e;
-    }
-    // HttpError だけを汎用の文言に変換する。それ以外の想定外の例外
-    // (abort、validator や内部処理のバグ等) まで丸めると、元の型・メッセージ・スタックが
-    // 失われ、原因調査ができなくなる。他の経路 (getItemsByCreator 内の各 catch) で
-    // 採用した陽性判定の方針とも矛盾する。
+    // HttpError だけを汎用の文言に変換する。形状エラーと枯渇は原因が特定できているので、
+    // そのまま伝える。想定外の例外 (abort、validator や内部処理のバグ等) まで丸めると、
+    // 元の型・メッセージ・スタックが失われ、原因調査ができなくなる
     if (!(e instanceof HttpError)) throw e;
     throw new Error('投稿一覧の取得に失敗しました');
   }
@@ -389,7 +358,7 @@ async function getItemsByCreator(
   // 一覧要素の内容 (突き合わせに使う 3 つ)。重複要素で食い違ったかの判定に使う
   const listFingerprints = new Map<string, string>();
   // post.info を発行せずに一覧の情報だけで決めた結果。食い違う重複が来たら取り消す
-  const listOnlyDecisions = new Map<string, 'ignored-free' | 'restricted' | 'history-skipped'>();
+  const listOnlyDecisions = new Map<string, ListOnlyDecision>();
 
   /**
    * 一覧の情報だけで決めた結果を取り消し、この要素で改めて判断させる。
@@ -407,6 +376,24 @@ async function getItemsByCreator(
       skippedByHistoryPostIds.delete(postId);
     }
   };
+  const advance = () => {
+    processed++;
+    onProgress(processed, totalEstimate);
+  };
+
+  /** `post.info` を発行せずに、一覧の情報だけで結果を決める。{@link undoListOnlyDecision} が取り消す */
+  const decideFromList = (postId: string, decision: ListOnlyDecision) => {
+    seenPostIds.add(postId);
+    listOnlyDecisions.set(postId, decision);
+    apiFailedPostIds.delete(postId);
+    if (decision === 'restricted') {
+      postFailures.unavailable++;
+      postFailures.unavailableRestricted++;
+    } else if (decision === 'history-skipped') {
+      skippedByHistoryPostIds.add(postId);
+    }
+    advance();
+  };
   let scannedAllPages = false;
   let stoppedByLimit = false;
   const counts = (): CreatorCollectCounts => ({
@@ -414,7 +401,6 @@ async function getItemsByCreator(
     postFailures: { ...postFailures, apiFailed: apiFailedPostIds.size },
     failedPageCount,
     listedRevisions,
-    apiFailedPostIds,
     skippedByHistoryPostIds,
     // 取得に失敗したページがあれば、走査し切っていても一覧を全部見たとは言えない
     // (そのページに載っていた投稿が丸ごと欠けている)
@@ -443,18 +429,15 @@ async function getItemsByCreator(
       postList = await api.fetchPostList(urls[i], signal);
     } catch (e) {
       if (signal.aborted) return counts();
-      // 形状の不一致は「このページだけ落ちた」ではなく API 仕様変更なので、
-      // 失敗件数に丸めず中断する。丸めると投稿ゼロの ZIP を「完了 (1件失敗)」として
-      // 出してしまい、ユーザーが取得漏れに気付けない
-      if (e instanceof ApiShapeError || e instanceof ResponseParseError) throw e;
       // 枯渇したらそこで打ち切るが、集計は返す。throw すると、それまでに
       // 数えた件数が呼び出し側に伝わらず、部分保存の可否も判断できない
       if (e instanceof RateLimitExhaustedError || e instanceof TransportExhaustedError) {
         return { ...counts(), stoppedBy: e };
       }
       // HttpError (2xx 以外の応答) だけをページ単位の失敗として数える。
-      // それ以外の想定外の例外を握りつぶすと、こちらのバグが「一覧ページの取得に
-      // 失敗した」として静かに握り潰され、部分 ZIP がそのまま保存されてしまう
+      // 形状の不一致は「このページだけ落ちた」ではなく API 仕様変更なので、丸めずに中断する。
+      // 丸めると投稿ゼロの ZIP を「完了 (1件失敗)」として出し、利用者が取得漏れに気付けない。
+      // 想定外の例外 (こちらのバグ) も、丸めると部分 ZIP がそのまま保存されてしまう
       if (!(e instanceof HttpError)) throw e;
       console.error('[FBDL] 投稿一覧ページの取得に失敗', { page: i + 1, pageCount: urls.length, error: e });
       failedPageCount++;
@@ -509,43 +492,27 @@ async function getItemsByCreator(
         // 重複を含む一覧で進捗が最後まで届かない)。
         // 取得に失敗した投稿はここに入れない。重複側で取り直せる可能性を残す
         if (seenPostIds.has(post.id)) {
-          processed++;
-          onProgress(processed, totalEstimate);
+          advance();
           continue;
         }
         // isIgnoreFree で除外する無料投稿は利用者が意図した除外なので数えない。
         // 一覧の時点で除外して post.info を発行しない: 発行しても addByPostInfo が同じ条件で
         // 'ignored' を返すだけで、レート制限の枠と待機時間を無駄に使う
         if (downloadManage.isIgnoreFree && post.feeRequired === 0) {
-          seenPostIds.add(post.id);
-          listOnlyDecisions.set(post.id, 'ignored-free');
-          apiFailedPostIds.delete(post.id);
-          processed++;
-          onProgress(processed, totalEstimate);
+          decideFromList(post.id, 'ignored-free');
           continue;
         }
         // 閲覧できない投稿も ZIP からは欠落するので数える。数えないと、一覧が全件
         // isRestricted になったときに空の ZIP を「失敗 0 件で完了」として出してしまう。
         if (post.isRestricted) {
-          seenPostIds.add(post.id);
-          listOnlyDecisions.set(post.id, 'restricted');
-          apiFailedPostIds.delete(post.id);
-          postFailures.unavailable++;
-          postFailures.unavailableRestricted++;
-          processed++;
-          onProgress(processed, totalEstimate);
+          decideFromList(post.id, 'restricted');
           continue;
         }
         // 前回と変わっておらず、全アセットを保存できている投稿は post.info を発行しない。
         // これが Issue #56 で実際に API コストを減らす箇所である。省いた投稿は
         // DownloadObject に入らないので、今回の ZIP にも含まれない (差分 ZIP の意味論)
         if (canSkipPostInfo(history, post.id, listedRevisions.get(post.id) ?? null)) {
-          seenPostIds.add(post.id);
-          listOnlyDecisions.set(post.id, 'history-skipped');
-          apiFailedPostIds.delete(post.id);
-          skippedByHistoryPostIds.add(post.id);
-          processed++;
-          onProgress(processed, totalEstimate);
+          decideFromList(post.id, 'history-skipped');
           continue;
         }
         // 一覧レスポンスに本文は含まれないため、投稿ごとに post.info を叩く必要がある
@@ -560,35 +527,23 @@ async function getItemsByCreator(
             listedRevisions.set(post.id, null);
           }
           const result = addByPostInfo(downloadManage, info);
-          // 結果が出たので、以降の重複はもう叩かない。取り直せたなら失敗の記録も取り消す
+          // 結果が出たので、以降の重複はもう叩かない。取り直せたなら失敗の記録も取り消す。
+          // listOnlyDecisions には入れない。食い違う重複で取り消して 2 回登録すると
+          // 投稿ディレクトリ名が重複し、preflight が ZIP 全体を拒否する
           seenPostIds.add(post.id);
-          // post.info まで発行した結果は一覧情報だけの決定ではないので取り消さない。
-          // 取り消して 2 回登録すると投稿ディレクトリ名が重複し、preflight が ZIP 全体を拒否する
-          listOnlyDecisions.delete(post.id);
           apiFailedPostIds.delete(post.id);
           if (applyAddResult(result, postFailures) === 'added') addedPostCount++;
         } catch (e) {
           if (signal.aborted) return counts();
-          // レート制限の枯渇・形状/本文の不一致を投稿単位の失敗に丸めると、制限が続いている間
-          // ずっと残りの投稿が 1 件ずつ順に失敗していく (レート制限)、または仕様変更を
-          // 検知できないまま収集が続いてしまう (形状/本文の不一致)。ここで throw したものは
-          // すぐ外側の try の catch (このブロックの外) が受け止める。
-          if (
-            e instanceof ApiShapeError ||
-            e instanceof ResponseParseError ||
-            e instanceof PostBodyInvalidError ||
-            e instanceof RateLimitExhaustedError ||
-            e instanceof TransportExhaustedError
-          ) {
-            throw e;
-          }
-          // HttpError だけを投稿単位の失敗として数える (理由は上のページ単位の分岐と同じ)
+          // HttpError だけを投稿単位の失敗として数える。
+          // 枯渇を丸めると、制限が続いている間ずっと残りの投稿が 1 件ずつ失敗していく。
+          // 形状や本文の不一致を丸めると、仕様変更を検知できないまま収集が続く。
+          // ここで throw したものは、すぐ外側の try の catch が受け止める
           if (!(e instanceof HttpError)) throw e;
           console.error(`投稿情報の取得に失敗 (postId: ${post.id}):`, e);
           apiFailedPostIds.add(post.id);
         }
-        processed++;
-        onProgress(processed, totalEstimate);
+        advance();
       }
     } catch (e) {
       if (signal.aborted) return counts();

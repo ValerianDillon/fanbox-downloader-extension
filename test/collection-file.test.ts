@@ -35,7 +35,6 @@ function makeResult(): CollectResult {
     },
     failedPageCount: 4,
     listedRevisions: new Map([['p1', '2025-02-03T04:05:06+09:00']]),
-    apiFailedPostIds: new Set(['failed']),
     skippedByHistoryPostIds: new Set(),
     collectedAt: 1234,
     stoppedReason: 'rate-limit-exhausted',

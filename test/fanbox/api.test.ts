@@ -624,11 +624,15 @@ describe('Issue #14: エラー型による失敗種別の識別', () => {
 describe('レスポンスのアンラップ', () => {
   // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
   const origChrome = (globalThis as any).chrome;
+  const origSetTimeout = globalThis.setTimeout;
   let nextResponse: ProxyApiResponse;
   let api: ApiSession;
 
   beforeEach(() => {
     resetSharedBackoff();
+    // 発行の間隔と再試行の待ち時間は、上の describe が受け持つ
+    globalThis.setTimeout = ((handler: TimerHandler) =>
+      origSetTimeout(handler as () => void, 0)) as unknown as typeof setTimeout;
     api = new ApiSession();
     // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
     (globalThis as any).chrome = {
@@ -637,6 +641,7 @@ describe('レスポンスのアンラップ', () => {
   });
 
   afterEach(() => {
+    globalThis.setTimeout = origSetTimeout;
     // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
     (globalThis as any).chrome = origChrome;
   });
@@ -813,11 +818,15 @@ describe('レスポンスのアンラップ', () => {
 describe('Issue #14: ApiShapeError の fields (想定と違ったフィールドの内訳)', () => {
   // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
   const origChrome = (globalThis as any).chrome;
+  const origSetTimeout = globalThis.setTimeout;
   let nextResponse: ProxyApiResponse;
   let api: ApiSession;
 
   beforeEach(() => {
     resetSharedBackoff();
+    // 発行の間隔と再試行の待ち時間は、上の describe が受け持つ
+    globalThis.setTimeout = ((handler: TimerHandler) =>
+      origSetTimeout(handler as () => void, 0)) as unknown as typeof setTimeout;
     api = new ApiSession();
     // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
     (globalThis as any).chrome = {
@@ -826,6 +835,7 @@ describe('Issue #14: ApiShapeError の fields (想定と違ったフィールド
   });
 
   afterEach(() => {
+    globalThis.setTimeout = origSetTimeout;
     // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
     (globalThis as any).chrome = origChrome;
   });

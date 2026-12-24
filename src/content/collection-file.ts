@@ -137,7 +137,6 @@ export function restoreCollectionFile(
         postFailures: decodePostFailures(source.postFailures),
         failedPageCount: count(source.failedPageCount, 'failedPageCount'),
         listedRevisions,
-        apiFailedPostIds: new Set(),
         skippedByHistoryPostIds: new Set(),
         collectedAt: count(source.collectedAt, 'collectedAt'),
         ...(stoppedReason === undefined ? {} : { stoppedReason }),
