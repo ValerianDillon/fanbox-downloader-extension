@@ -15,6 +15,7 @@ import {
   type ScanRecord,
   savedPostOf,
 } from '../src/history-record';
+import { propertyRunsFromEnv } from './property-runs';
 
 /*
  * `mergeCreatorHistory` の性質を、生成した差分の列に対して確認する。
@@ -293,14 +294,6 @@ function updateSequenceArb(options: {
  * 環境変数 `FBDL_PBT_RUNS` で上書きできる (多い試行回数で走らせる手順は `.claude/rules/testing.md`)。
  */
 const PROPERTY_RUNS = propertyRunsFromEnv(process.env.FBDL_PBT_RUNS, 1000);
-
-function propertyRunsFromEnv(value: string | undefined, fallback: number): number {
-  // 空の値は既定に戻さない。空の置換で上書きが消えたまま既定の回数で通るのを避ける
-  if (value === undefined) return fallback;
-  const runs = Number(value);
-  if (!Number.isSafeInteger(runs) || runs < 1) throw new Error(`FBDL_PBT_RUNS は 1 以上の整数です: ${value}`);
-  return runs;
-}
 
 /**
  * 値を深く凍結する。

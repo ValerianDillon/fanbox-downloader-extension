@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { fetchMediaViaPort, MAX_RESUMES } from '../src/content/media-stream';
 import { type MediaStreamMessage, parseContentRange } from '../src/media-stream-protocol';
-import { b64, fakeConnect } from './fake-media-port';
+import { b64, fakeConnect, type ServerSide } from './fake-media-port';
 
 /**
  * Issue #22: content script 側の分割転送受信 (fetchMediaViaPort) のテスト。
@@ -494,6 +494,116 @@ describe('fetchMediaViaPort', () => {
     });
     const result = await fetchMediaViaPort(URL_, undefined, { connect });
     expect(result?.blob).toBeNull();
+  });
+
+  // どの例も、2 本目は要求された位置から正しい続きを返す。受信分を捨てずに再開すると、
+  // 合計の長さだけが合った壊れた本文が成功になる
+  test.each<[string, (body: Uint8Array, server: ServerSide) => void]>([
+    [
+      '途中の chunk が欠けて end の bytes と合わない',
+      (body, server) => {
+        server.send({ type: 'chunk', data: b64(body.subarray(0, 300)) });
+        server.send({ type: 'chunk', data: b64(body.subarray(600)) });
+        server.send({ type: 'end', bytes: body.length });
+      },
+    ],
+    [
+      '本文が宣言された長さに足りない',
+      (body, server) => {
+        server.send({ type: 'chunk', data: b64(body.subarray(300)) });
+        server.send({ type: 'end', bytes: 700 });
+      },
+    ],
+  ])('%s接続の後は、validator があっても受信分を捨てて先頭から取り直す。', async (_name, sendBroken) => {
+    const body = bytesOf(1000);
+    const { connect, ports } = fakeConnect((req, server) => {
+      if (ports.length === 1) {
+        server.send(okHead(body.length));
+        sendBroken(body, server);
+        return;
+      }
+      const rest = body.subarray(req.offset);
+      server.send(
+        req.offset === 0
+          ? okHead(body.length)
+          : head({
+              ok: true,
+              status: 206,
+              contentLength: rest.length,
+              contentRange: `bytes ${req.offset}-999/1000`,
+            }),
+      );
+      server.send({ type: 'chunk', data: b64(rest) });
+      server.send({ type: 'end', bytes: rest.length });
+    });
+
+    const result = await fetchMediaViaPort(URL_, undefined, { connect });
+
+    expect(await blobBytes(result)).toEqual(body);
+    expect(ports.map((port) => port.request?.offset)).toEqual([0, 0]);
+  });
+
+  test.each<[string, Parameters<typeof head>[0]]>([
+    ['全体長が初回の Content-Length と違う', { ok: true, status: 206, contentRange: 'bytes 400-899/900' }],
+    [
+      'Content-Encoding が付いた',
+      { ok: true, status: 206, contentRange: 'bytes 400-999/1000', contentEncoding: 'gzip' },
+    ],
+  ])('%s 206 は、別の表現かもしれないので続きとして受け取らない。', async (_name, resumed) => {
+    const first = bytesOf(1000);
+    const rest = bytesOf(Number(resumed.contentRange?.split('/')[1]), 3).subarray(400);
+    const { connect } = fakeConnect((req, server) => {
+      if (req.offset === 0) {
+        server.send(okHead(first.length));
+        server.send({ type: 'chunk', data: b64(first.subarray(0, 400)) });
+        server.drop();
+        return;
+      }
+      server.send(head(resumed));
+      server.send({ type: 'chunk', data: b64(rest) });
+      server.send({ type: 'end', bytes: rest.length });
+    });
+
+    const result = await fetchMediaViaPort(URL_, undefined, { connect });
+
+    expect(result).toEqual({ blob: null, status: 206, retryAfter: null });
+  });
+
+  test('200 で受け直した応答が圧縮されていたら、次の切断では Range で再開しない (展開後のバイト数を offset に使えないため)。', async () => {
+    const body = bytesOf(1000);
+    const { connect, ports } = fakeConnect((_req, server) => {
+      const attempt = ports.length;
+      server.send(
+        attempt === 1 ? okHead(body.length) : head({ ok: true, status: 200, etag: '"z"', contentEncoding: 'gzip' }),
+      );
+      if (attempt < 3) {
+        server.send({ type: 'chunk', data: b64(body.subarray(0, 400)) });
+        server.drop();
+        return;
+      }
+      server.send({ type: 'chunk', data: b64(body) });
+      server.send({ type: 'end', bytes: body.length });
+    });
+
+    const result = await fetchMediaViaPort(URL_, undefined, { connect });
+
+    expect(await blobBytes(result)).toEqual(body);
+    expect(ports.map((port) => port.request?.offset)).toEqual([0, 400, 0]);
+  });
+
+  test('head より前に届いた chunk と end は受け取らない (応答ヘッダーを確認していない本文を成功にしないため)。', async () => {
+    const body = bytesOf(100);
+    const { connect } = fakeConnect((_req, server) => {
+      server.send({ type: 'chunk', data: b64(bytesOf(50, 3)) });
+      server.send({ type: 'end', bytes: 50 });
+      server.send(okHead(body.length));
+      server.send({ type: 'chunk', data: b64(body) });
+      server.send({ type: 'end', bytes: body.length });
+    });
+
+    const result = await fetchMediaViaPort(URL_, undefined, { connect });
+
+    expect(await blobBytes(result)).toEqual(body);
   });
 
   test('service worker 側の error は失敗として返す (受信済みがあれば再開を試みる)', async () => {

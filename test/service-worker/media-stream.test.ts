@@ -247,6 +247,39 @@ describe('streamMedia', () => {
     expect(messages[messages.length - 1]).toEqual({ type: 'end', bytes: 60, relayMs: expect.any(Number) });
   });
 
+  test.each<[number, string | null, string | null]>([
+    [40, '"v1"', '"v1"'],
+    [40, null, null],
+    [0, '"v1"', null],
+  ])('offset %p と ifRange %p の要求では If-Range が %p になる (差し替わった中身を続きとして受け取らないため)。', async (offset, ifRange, expected) => {
+    const { port } = fakePort();
+    const seen: RequestInit[] = [];
+    await streamMedia(
+      port,
+      { type: 'start', url: 'https://downloads.fanbox.cc/f', offset, ifRange },
+      depsWith(async (_url, init) => {
+        seen.push(init);
+        return fakeResponse({ status: 200, body: bytesOf(10) });
+      }),
+    );
+
+    expect(new Headers(seen[0].headers).get('If-Range')).toEqual(expected);
+  });
+
+  test('本文の無い成功応答では end (bytes 0) を送り、定期送信を止める (content script が終端を待ち続けないため)。', async () => {
+    const { port, messages } = fakePort();
+    const timer = manualTimer();
+    await streamMedia(
+      port,
+      { type: 'start', url: 'https://downloads.fanbox.cc/f', offset: 0 },
+      depsWith(async () => fakeResponse({ status: 204 }), timer.deps),
+    );
+    await timer.tick();
+
+    expect(messages.map((m) => m.type)).toEqual(['head', 'end']);
+    expect(messages[1]).toEqual({ type: 'end', bytes: 0 });
+  });
+
   test('0 バイトの本文は chunk なしで end (bytes 0) を送る', async () => {
     const { port, messages } = fakePort();
     await streamMedia(
