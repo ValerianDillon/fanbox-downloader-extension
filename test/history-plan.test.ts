@@ -385,7 +385,11 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
   // どの例も、名前の条件だけを崩し、ほかの条件はすべて保存済みの側にする
   test.each<[string, CreatorHistory | null, string | null]>([
     ['履歴が無い', null, REVISION],
-    ['一覧の updatedDatetime が読めない', makeHistory(), null],
+    [
+      '一覧、カタログ、保存実績の updatedDatetime がどれも分からない',
+      makeHistory({ catalog: [makeCatalog({ updatedDatetime: null })], saved: [makeSaved({ revision: null })] }),
+      null,
+    ],
     ['カタログに投稿が無い', makeHistory({ catalog: [] }), REVISION],
     ['カタログが完全でない', makeHistory({ catalog: [makeCatalog({ complete: false })] }), REVISION],
     [
@@ -409,6 +413,8 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
       expect(isPostSavedForSelection(makeHistory(), post, REVISION, selection)).toBe(true);
       expect(isPostSavedForSelection(history, post, listed, selection)).toBe(false);
     }
+    expect(canSkipPostInfo(makeHistory(), post.postId, REVISION)).toBe(true);
+    expect(canSkipPostInfo(history, post.postId, listed)).toBe(false);
   });
 
   test('本文だけ、カバーだけの選択でも、その対象の実績で判定する', () => {
@@ -437,6 +443,31 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
     expect(
       isPostSavedForSelection(makeHistory(), { ...post, files: [post.files[0], added] }, REVISION, selection),
     ).toBe(false);
+  });
+
+  test('名前だけを引き継いだアセットは保存済みにしない (今の内容では保存していないファイルの抜けに気付けなくなるため)。', () => {
+    const nameOnly = makeHistory({
+      saved: [
+        {
+          ...makeSaved({ assets: [] }),
+          retainedNames: [
+            {
+              kind: 'image',
+              assetId: 'a1',
+              archiveFormatVersion: ARCHIVE_FORMAT_VERSION,
+              archiveName: '001.png',
+              zipName: 'out.zip',
+              savedAt: 100,
+              outcome: 'written',
+            },
+          ],
+        },
+      ],
+    });
+    const selection = { extensions: new Set(['.png']), includeCover: false, includeBody: false };
+
+    expect(isPostSavedForSelection(makeHistory(), post, REVISION, selection)).toBe(true);
+    expect(isPostSavedForSelection(nameOnly, post, REVISION, selection)).toBe(false);
   });
 
   test('保存対象が一つも無い条件や世代が違う実績は保存済みにしない', () => {
