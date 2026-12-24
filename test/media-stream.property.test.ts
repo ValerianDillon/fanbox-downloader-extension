@@ -303,7 +303,7 @@ describe('分割転送の両側をつないだ性質', () => {
           if (!abortedInFlight) return;
           abortedRuns++;
           expect(result).toBeNull();
-          expect(fetchSignals.every((signal) => signal === null || signal.aborted)).toBe(true);
+          expect(fetchSignals.every((signal) => signal?.aborted === true)).toBe(true);
         },
       ),
       { numRuns: PROPERTY_RUNS },
