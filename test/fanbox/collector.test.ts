@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { ARCHIVE_FORMAT_VERSION } from '../../src/content/archive-path';
 import { ResponseParseError, resetSharedBackoff } from '../../src/content/fanbox/api';
 import { collect, PostBodyInvalidError, type ProgressCallback } from '../../src/content/fanbox/collector';
@@ -117,8 +117,8 @@ const HISTORY: CreatorHistory = {
 };
 
 /**
- * 待機を即時化する。観測できない失敗の再試行は 5 秒・15 秒の固定待機で、Retry-After のように
- * テストから短くできないため、待機時間そのものが関心事でないテストではこれで実時間を待たない。
+ * 待機を即時化する。発行の間隔と再試行の待ち時間は api.test.ts と共有層の試験が受け持つので、
+ * このファイルでは実時間を待たない。
  */
 function installImmediateTimers(): () => void {
   const origSetTimeout = globalThis.setTimeout;
@@ -148,8 +148,14 @@ function collectSinglePost(signal = new AbortController().signal) {
 describe('collect', () => {
   // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
   const origChrome = (globalThis as any).chrome;
+  let restoreTimers: () => void;
+
+  beforeEach(() => {
+    restoreTimers = installImmediateTimers();
+  });
 
   afterEach(() => {
+    restoreTimers();
     // biome-ignore lint/suspicious/noExplicitAny: chrome runtime mock
     (globalThis as any).chrome = origChrome;
     resetSharedBackoff();
@@ -159,7 +165,15 @@ describe('collect', () => {
     mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
     const requested = recordRequestedUrls();
 
-    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      SETTINGS,
+      () => {},
+      new AbortController().signal,
+      HISTORY,
+      true,
+    );
 
     expect(requested).not.toContain(POST_INFO_URL);
     expect([result.addedPostCount, [...result.skippedByHistoryPostIds]]).toEqual([0, ['1001']]);
@@ -168,7 +182,15 @@ describe('collect', () => {
   test('省いた投稿は失敗にも成功にも数えない (取りこぼしではないため)', async () => {
     mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
 
-    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      SETTINGS,
+      () => {},
+      new AbortController().signal,
+      HISTORY,
+      true,
+    );
 
     expect([result.postFailures.apiFailed, result.postFailures.unavailable, result.failedPageCount]).toEqual([0, 0, 0]);
   });
@@ -220,7 +242,15 @@ describe('collect', () => {
     });
     const requested = recordRequestedUrls();
 
-    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      SETTINGS,
+      () => {},
+      new AbortController().signal,
+      HISTORY,
+      true,
+    );
 
     expect(requested).toContain(POST_INFO_URL);
     expect(result.addedPostCount).toBe(1);
@@ -312,7 +342,7 @@ describe('collect', () => {
     );
 
     expect(progress[progress.length - 1]).toEqual([2, 2]);
-    expect([...result.apiFailedPostIds]).toEqual([]);
+    expect(result.postFailures.apiFailed).toBe(0);
   });
 
   test('無料として除外した投稿が有料に変わって二度目に来たら取得する (走査中の変更で取得対象を落とさないため)', async () => {
@@ -431,7 +461,15 @@ describe('collect', () => {
     });
     const requested = recordRequestedUrls();
 
-    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      SETTINGS,
+      () => {},
+      new AbortController().signal,
+      HISTORY,
+      true,
+    );
 
     expect(requested).toContain(POST_INFO_URL);
     expect([result.addedPostCount, result.skippedByHistoryPostIds.size]).toEqual([1, 0]);
@@ -767,59 +805,49 @@ describe('collect', () => {
   test('通信の枯渇で打ち切ったときも、そこまでに集めた投稿は捨てない', async () => {
     // レート制限の枯渇と同じく、投稿ループの途中で枯渇しても集計を返さないと、
     // 取り込めた投稿があるのに例外として扱われて部分保存の判断ができなくなる
-    const restoreTimers = installImmediateTimers();
-    try {
-      const second = { ...POST_STUB, id: '1002' };
-      let infoCalls = 0;
-      mockApi({
-        ...BASE_RESPONSES,
-        [LIST_PAGE_URL]: { body: { posts: [POST_STUB, second] } },
-        [POST_INFO_URL]: { body: { post: POST_FULL } },
-        'https://api.fanbox.cc/post.info?postId=1002': () => {
-          infoCalls++;
-          // service worker は fetch の失敗を reject せず status 0 で返す
-          return { ok: false, status: 0, retryAfter: null };
-        },
-      });
+    const second = { ...POST_STUB, id: '1002' };
+    let infoCalls = 0;
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: { body: { posts: [POST_STUB, second] } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+      'https://api.fanbox.cc/post.info?postId=1002': () => {
+        infoCalls++;
+        // service worker は fetch の失敗を reject せず status 0 で返す
+        return { ok: false, status: 0, retryAfter: null };
+      },
+    });
 
-      const result = await collectCreator();
-      // レート制限とは停止理由を分ける。時間を置けばよいのか環境側を確認すべきかが違う
-      expect(result.stoppedReason).toBe('transport-exhausted');
-      // 初回 + 再試行 2 回で枯渇する
-      expect(infoCalls).toBe(3);
-      expect(result.addedPostCount).toBe(1);
-      expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
-    } finally {
-      restoreTimers();
-    }
+    const result = await collectCreator();
+    // レート制限とは停止理由を分ける。時間を置けばよいのか環境側を確認すべきかが違う
+    expect(result.stoppedReason).toBe('transport-exhausted');
+    // 初回 + 再試行 2 回で枯渇する
+    expect(infoCalls).toBe(3);
+    expect(result.addedPostCount).toBe(1);
+    expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
   });
 
   test('2 ページ目で枯渇しても 1 ページ目までに集めた投稿は捨てない', async () => {
     // 一覧ページの境界での枯渇は、投稿詳細での枯渇とは別の分岐 (fetchPostList の catch) を通る。
     // ここで集計を返さずに throw すると、2 ページ目の枯渇で 1 ページ目の取得結果ごと失われる
     const secondPageUrl = `https://api.fanbox.cc/post.listCreator?creatorId=${CREATOR_ID}&cursor=2`;
-    const restoreTimers = installImmediateTimers();
-    try {
-      for (const [reason, failure] of [
-        ['rate-limit-exhausted', { ok: false, status: 429, retryAfter: '0' }],
-        ['transport-exhausted', { ok: false, status: 0, retryAfter: null }],
-      ] as const) {
-        mockApi({
-          ...BASE_RESPONSES,
-          [`https://api.fanbox.cc/post.paginateCreator?creatorId=${CREATOR_ID}`]: {
-            body: { pageUrls: [LIST_PAGE_URL, secondPageUrl] },
-          },
-          [POST_INFO_URL]: { body: { post: POST_FULL } },
-          [secondPageUrl]: () => failure,
-        });
+    for (const [reason, failure] of [
+      ['rate-limit-exhausted', { ok: false, status: 429, retryAfter: '0' }],
+      ['transport-exhausted', { ok: false, status: 0, retryAfter: null }],
+    ] as const) {
+      mockApi({
+        ...BASE_RESPONSES,
+        [`https://api.fanbox.cc/post.paginateCreator?creatorId=${CREATOR_ID}`]: {
+          body: { pageUrls: [LIST_PAGE_URL, secondPageUrl] },
+        },
+        [POST_INFO_URL]: { body: { post: POST_FULL } },
+        [secondPageUrl]: () => failure,
+      });
 
-        const result = await collectCreator();
-        expect(result.stoppedReason).toBe(reason);
-        expect(result.addedPostCount).toBe(1);
-        expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
-      }
-    } finally {
-      restoreTimers();
+      const result = await collectCreator();
+      expect(result.stoppedReason).toBe(reason);
+      expect(result.addedPostCount).toBe(1);
+      expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
     }
   });
 
@@ -965,5 +993,259 @@ describe('collect', () => {
     const result = await collectSinglePost();
     expect(result.addedPostCount).toBe(0);
     expect(result.postFailures.apiFailed).toBe(1);
+  });
+
+  test('単一投稿モードで取り込めたら 1 件と数え、進捗を最後まで進める (取り込めた投稿があるのに保存を拒まないため)', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
+    const progress: Array<[number, number]> = [];
+
+    const result = await collect(
+      CREATOR_ID,
+      '1001',
+      SETTINGS,
+      (current, total) => progress.push([current, total]),
+      new AbortController().signal,
+    );
+
+    expect([result.addedPostCount, progress]).toEqual([
+      1,
+      [
+        [0, 1],
+        [1, 1],
+      ],
+    ]);
+  });
+
+  test('単一投稿モードの取得中に中断したら、取得の失敗として返さず投げる', async () => {
+    const controller = new AbortController();
+    mockApi({
+      ...BASE_RESPONSES,
+      [POST_INFO_URL]: () => {
+        controller.abort();
+        return { ok: false, status: 500, retryAfter: null };
+      },
+    });
+
+    await expect(collectSinglePost(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  test('単一投稿モードの想定外の例外は、投稿の取得の失敗に数えず伝播する (こちらの不具合を取りこぼしに見せないため)', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: () => undefined as unknown as ProxyApiResponse });
+
+    await expect(collectSinglePost()).rejects.toBeInstanceOf(TypeError);
+  });
+
+  test.each([
+    ['一覧ページ', LIST_PAGE_URL],
+    ['投稿詳細', POST_INFO_URL],
+  ])('%s の取得中の想定外の例外は、取得の失敗に数えず伝播する (こちらの不具合を取りこぼしに見せないため)', async (_name, url) => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+      [url]: () => undefined as unknown as ProxyApiResponse,
+    });
+
+    await expect(collectCreator()).rejects.toBeInstanceOf(TypeError);
+  });
+
+  test('一覧ページが JSON として読めなければ、失敗件数に丸めず中断する (仕様変更に気付けるようにするため)', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: () => ({ ok: true, status: 200, retryAfter: null, body: '{ broken' }),
+    });
+
+    await expect(collectCreator()).rejects.toBeInstanceOf(ResponseParseError);
+  });
+
+  test('ページ URL 一覧の HTTP 失敗は、投稿一覧を取得できなかったと伝える', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [`https://api.fanbox.cc/post.paginateCreator?creatorId=${CREATOR_ID}`]: () => ({
+        ok: false,
+        status: 500,
+        retryAfter: null,
+      }),
+    });
+
+    await expect(collectCreator()).rejects.toThrow('投稿一覧の取得に失敗しました');
+  });
+
+  test.each([
+    ['一覧ページの取得中', LIST_PAGE_URL],
+    ['投稿詳細の取得中', POST_INFO_URL],
+  ])('%s に中断したら、そこから先を要求せず、完走とも報告しない', async (_name, url) => {
+    const controller = new AbortController();
+    const secondPage = `${LIST_PAGE_URL}&page=2`;
+    mockApi({
+      ...BASE_RESPONSES,
+      [`https://api.fanbox.cc/post.paginateCreator?creatorId=${CREATOR_ID}`]: {
+        body: { pageUrls: [LIST_PAGE_URL, secondPage] },
+      },
+      [LIST_PAGE_URL]: { body: { posts: [POST_STUB, { ...POST_STUB, id: '1002' }] } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+      [url]: () => {
+        controller.abort();
+        return { ok: false, status: 500, retryAfter: null };
+      },
+    });
+    const requested = recordRequestedUrls();
+
+    const result = await collectCreator(controller.signal);
+
+    expect(requested[requested.length - 1]).toBe(url);
+    expect([result.failedPageCount, result.postFailures.apiFailed, result.completedFullScan]).toEqual([0, 0, false]);
+  });
+
+  test('投稿の処理中に中断したら、次の投稿を要求しない', async () => {
+    const controller = new AbortController();
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: { body: { posts: [POST_STUB, { ...POST_STUB, id: '1002' }] } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+    });
+    const requested = recordRequestedUrls();
+
+    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => controller.abort(), controller.signal);
+
+    expect(requested[requested.length - 1]).toBe(POST_INFO_URL);
+    expect([result.addedPostCount, result.completedFullScan]).toEqual([1, false]);
+  });
+
+  test('件数上限に達した後の一覧ページは要求しない', async () => {
+    const secondPage = `${LIST_PAGE_URL}&page=2`;
+    mockApi({
+      ...BASE_RESPONSES,
+      [`https://api.fanbox.cc/post.paginateCreator?creatorId=${CREATOR_ID}`]: {
+        body: { pageUrls: [LIST_PAGE_URL, secondPage] },
+      },
+      [secondPage]: { body: { posts: [] } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+    });
+    const requested = recordRequestedUrls();
+
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      { ...SETTINGS, limit: 1 },
+      () => {},
+      new AbortController().signal,
+    );
+
+    expect(requested).not.toContain(secondPage);
+    expect(result.limited).toBe(true);
+  });
+
+  test('打ち切った走査は、ほかに失敗が無くても完走として報告しない (欠落した投稿を削除と誤認させないため)', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: { body: { posts: [POST_STUB, { ...POST_STUB, id: '1002' }] } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+      'https://api.fanbox.cc/post.info?postId=1002': () => ({ ok: false, status: 429, retryAfter: '0' }),
+    });
+
+    const result = await collectCreator();
+
+    expect([result.stoppedReason, result.completedFullScan]).toEqual(['rate-limit-exhausted', false]);
+  });
+
+  test.each([
+    ['取り込んだ投稿の重複', [POST_STUB, POST_STUB], false, 0],
+    ['無料として除外した投稿と、その重複', [POST_STUB, POST_STUB], true, 0],
+    [
+      '閲覧できない投稿と、その重複',
+      [
+        { ...POST_STUB, isRestricted: true },
+        { ...POST_STUB, isRestricted: true },
+      ],
+      false,
+      1,
+    ],
+  ])('%s は、1 件ずつ進捗を進め、閲覧できない投稿を二度数えない', async (_name, posts, isIgnoreFree, unavailable) => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: { body: { posts } },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+    });
+    const progress: Array<[number, number]> = [];
+
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      { ...SETTINGS, isIgnoreFree },
+      (current, total) => progress.push([current, total]),
+      new AbortController().signal,
+    );
+
+    expect(progress).toEqual([
+      [1, 2],
+      [2, 2],
+    ]);
+    expect(result.postFailures.unavailable).toBe(unavailable);
+  });
+
+  test('一覧だけの決定を取り消して取り込んだ投稿は、さらに食い違う重複が来ても取り直さない (二回登録すると ZIP 全体を保存できないため)', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: {
+        body: {
+          posts: [
+            { ...POST_STUB, isRestricted: true },
+            POST_STUB,
+            { ...POST_STUB, updatedDatetime: '2099-01-01T00:00:00+09:00' },
+          ],
+        },
+      },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+    });
+
+    const result = await collectCreator();
+
+    expect([result.addedPostCount, result.postFailures.unavailable]).toEqual([1, 0]);
+    expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
+  });
+
+  test('省くかを渡さなければ、履歴があっても取得する (渡し忘れで取得が抜けないようにするため)', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
+
+    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+
+    expect([result.addedPostCount, result.skippedByHistoryPostIds.size]).toEqual([1, 0]);
+  });
+
+  test('履歴で省いた投稿も進捗を進め、同じ内容の重複で二度数えない', async () => {
+    mockApi({ ...BASE_RESPONSES, [LIST_PAGE_URL]: { body: { posts: [POST_STUB, POST_STUB] } } });
+    const progress: number[] = [];
+
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      SETTINGS,
+      (current) => progress.push(current),
+      new AbortController().signal,
+      HISTORY,
+      true,
+    );
+
+    expect([progress, [...result.skippedByHistoryPostIds]]).toEqual([[1, 2], ['1001']]);
+  });
+
+  test('タグは、プラン名、注目のタグ、ほかのタグの順に並べる (絞り込みの並びを creator の指定に合わせるため)', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [`https://api.fanbox.cc/plan.listCreator?creatorId=${CREATOR_ID}`]: {
+        body: { plans: [{ fee: 500, title: 'プランA' }] },
+      },
+      [`https://api.fanbox.cc/tag.getFeatured?creatorId=${CREATOR_ID}`]: { body: { featuredTags: [{ tag: '注目' }] } },
+      [POST_INFO_URL]: { body: { post: { ...POST_FULL, feeRequired: 500, tags: ['ほかのタグ', '注目'] } } },
+    });
+
+    const result = await collectCreator();
+
+    const json = JSON.parse(result.downloadObject.stringify());
+    expect([json.url, json.tags, json.posts[0].tags]).toEqual([
+      `https://www.fanbox.cc/@${CREATOR_ID}`,
+      ['プランA', '注目', 'ほかのタグ'],
+      ['プランA', 'ほかのタグ', '注目'],
+    ]);
   });
 });

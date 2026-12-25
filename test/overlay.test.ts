@@ -540,7 +540,6 @@ describe('Issue #56: 履歴の記録', () => {
       },
       failedPageCount: 0,
       listedRevisions: new Map(),
-      apiFailedPostIds: new Set(),
       skippedByHistoryPostIds: new Set(),
       collectedAt: 1000,
       scannedCreator: true,
