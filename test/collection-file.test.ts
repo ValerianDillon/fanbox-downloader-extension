@@ -85,6 +85,66 @@ describe('投稿情報ファイル', () => {
     expect('history' in file).toBe(false);
   });
 
+  test('項目の型が違う外部ファイルを、その項目を理由に拒否する (壊れた値のまま review や履歴の記録へ進ませないため)', () => {
+    const failures = makeResult().postFailures;
+    const wrong: Record<string, readonly unknown[]> = {
+      schemaVersion: [2, null],
+      exportedAt: [1, null],
+      creatorId: [1, null],
+      collectedAt: [1.5, '1', null],
+      listedRevisions: [{}, null, ['p1'], [['p1']], [['p1', null, null]], [[1, null]], [['p1', 1]]],
+      postFailures: [null, [], 'x', ...Object.keys(failures).map((key) => ({ ...failures, [key]: 0.5 }))],
+      failedPageCount: [1.5, '1', null],
+      stoppedReason: ['other', null],
+      scannedCreator: [1, null],
+      completedFullScan: [1, null],
+      limited: [1, null],
+    };
+    const file = JSON.parse(JSON.stringify(createCollectionFile('creator', makeResult()))) as Record<string, unknown>;
+    // 項目を足したときに、ここへ足し忘れないようにする。collection は共有層の試験が受け持つ
+    expect(Object.keys(wrong).sort()).toEqual(
+      Object.keys(file)
+        .filter((key) => key !== 'kind' && key !== 'collection')
+        .sort(),
+    );
+
+    const utils = new DownloadUtils();
+    for (const [key, values] of Object.entries(wrong)) {
+      for (const broken of values) {
+        // 項目の間の食い違い (「creatorId と collection.id が一致しません」) で拒否しただけのものを除く
+        expect(() =>
+          restoreCollectionFile({ ...file, [key]: broken }, utils, createPostIdArchivePathAllocator(utils), null),
+        ).toThrow(new RegExp(`読み込めません: ${key}(?! と )`));
+      }
+    }
+  });
+
+  test('通信の失敗で打ち切った収集も、打ち切りの理由を残して往復できる', () => {
+    const file = createCollectionFile('creator', { ...makeResult(), stoppedReason: 'transport-exhausted' });
+    const utils = new DownloadUtils();
+    const { result } = restoreCollectionFile(
+      JSON.parse(JSON.stringify(file)),
+      utils,
+      createPostIdArchivePathAllocator(utils),
+      null,
+    );
+    expect(result.stoppedReason).toBe('transport-exhausted');
+  });
+
+  test('打ち切られていない収集と、更新日時の無い投稿も往復できる', () => {
+    const { stoppedReason: _stoppedReason, ...completed } = makeResult();
+    const file = createCollectionFile('creator', { ...completed, listedRevisions: new Map([['p1', null]]) });
+    const utils = new DownloadUtils();
+    const { result } = restoreCollectionFile(
+      JSON.parse(JSON.stringify(file)),
+      utils,
+      createPostIdArchivePathAllocator(utils),
+      null,
+    );
+    expect('stoppedReason' in result).toBe(false);
+    expect(result.listedRevisions).toEqual(new Map([['p1', null]]));
+  });
+
   test.each([
     ['kind', (value: Record<string, unknown>) => (value.kind = 'unknown')],
     ['creator mismatch', (value: Record<string, unknown>) => ((value.collection as { id: string }).id = 'other')],

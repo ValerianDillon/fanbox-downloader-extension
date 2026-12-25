@@ -183,6 +183,21 @@ describe('addByPostInfo - 本文の検証', () => {
     expect((result as { missing: string[] }).missing.sort()).toEqual(['body.images', 'body.text']);
   });
 
+  test.each([
+    ['image', { images: [] }],
+    ['file', { files: [] }],
+    ['text', {}],
+  ])('%s タイプの text が文字列でなければ、それだけを missing に挙げて取り込まない (本文の無い投稿を保存しないため)', (type, body) => {
+    for (const broken of [body, { ...body, text: null }]) {
+      const m = createManage();
+      expect(addByPostInfo(m, candidate({ type, body: broken }))).toMatchObject({
+        status: 'invalid',
+        missing: ['body.text'],
+      });
+      expect(postCount(m)).toBe(0);
+    }
+  });
+
   test('images の要素に originalUrl / extension が無ければ invalid を返す', () => {
     const m = createManage();
     const result = addByPostInfo(
@@ -745,6 +760,36 @@ describe('addByPostInfo - article の block とマップの対応', () => {
       'https://media.example/f1',
       'https://media.example/f2',
     ]);
+  });
+});
+
+describe('addByPostInfo - 本文の出力', () => {
+  const text = '1 行目 <b>\n2 行目';
+  const lines = '<span>1 行目 &lt;b&gt;</span><br>\n<span>2 行目</span>';
+
+  test.each([
+    ['text', { text }, lines, text],
+    ['file', { text, files: [] }, `<br>\n${lines}`, `${text}\n`],
+    ['image', { text, images: [] }, `<br>\n${lines}`, `${text}\n`],
+    [
+      'article',
+      articleBody({
+        blocks: [
+          { type: 'header', text: '見出し' },
+          { type: 'image', imageId: 'missing' },
+          { type: 'p', text: '段落' },
+        ],
+      }),
+      '<h2><span>見出し</span></h2><br>\n<br>\n<span>段落</span>',
+      '見出し\n段落\n',
+    ],
+  ])('%s タイプの本文を、HTML と投稿情報の両方に残す', (type, body, html, parsedText) => {
+    const m = createManage();
+    expect(addByPostInfo(m, candidate({ type, body }))).toEqual({ status: 'added' });
+
+    const post = firstPost(m);
+    expect(post.htmlText).toBe(`<h5>タイトル</h5>\n<br>\n${html}`);
+    expect(JSON.parse(post.informationText).parsedText).toBe(parsedText);
   });
 });
 

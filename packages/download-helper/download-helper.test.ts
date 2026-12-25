@@ -2425,6 +2425,16 @@ describe('DownloadHelper.downloadZip', () => {
       expect(rootEntry?.dosDate).toBe(expected.dosDate);
     });
 
+    test('ルートディレクトリの日時は、新しい投稿が先に並んでいても最大値になる', async () => {
+      const obj = createValidObj();
+      [obj.posts[0].publishedDatetime, obj.posts[1].publishedDatetime] = [
+        obj.posts[1].publishedDatetime,
+        obj.posts[0].publishedDatetime,
+      ];
+      const rootEntry = parseCentralDirectory(await runDownloadZip(obj)).byName.get('creator-id/');
+      expect(rootEntry?.dosDate).toBe(dosMidnight(2024, 6, 15).dosDate);
+    });
+
     test('ルート index.html の日時がルートディレクトリと同じ rootDate (有効な publishedDatetime の最大値) と一致する', async () => {
       const buf = await runDownloadZip(createValidObj());
       const cd = parseCentralDirectory(buf);
@@ -2694,6 +2704,12 @@ describe('DownloadHelper.downloadZip', () => {
       expect(result.writtenFileCount).toBe(3); // cover x1 (post2) + file x2
       expect(result.failedFileCount).toBe(1);
       expect(result.aborted).toBe(false);
+      expect(result.assets.map((asset) => [asset.postIndex, asset.kind, asset.outcome])).toEqual([
+        [0, 'cover', 'failed'],
+        [0, 'file', 'written'],
+        [1, 'cover', 'written'],
+        [1, 'file', 'written'],
+      ]);
     });
 
     test('中断時: 打ち切られた投稿は completedPostCount に含めず、aborted は true になる', async () => {

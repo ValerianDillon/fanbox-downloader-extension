@@ -170,6 +170,29 @@ describe('投稿内ファイル', () => {
     for (const file of result.files) expect(utils.encodeFileName(file.archiveName)).toBe(file.archiveName);
   });
 
+  test('拡張子の無いファイルには、番号だけの名前を付ける', () => {
+    const allocator = createPostIdArchivePathAllocator(new DownloadUtils());
+    const file = makeBodyFile({ kind: 'file', assetId: 'a1' }, '資料', '');
+    expect(allocator.allocateAssetPaths(makePost('p1', '投稿', [file])).files).toEqual([
+      { key: file.key, archiveName: '001' },
+    ]);
+  });
+
+  test('凍結名の番号は 10 進数で読む (10 番以降を読み違えると、使われている番号を割り当てて保存が止まるため)', () => {
+    const names = Array.from(
+      { length: 10 },
+      (_, i) => [`image:${i}`, `${String(i + 1).padStart(3, '0')}.png`] as const,
+    );
+    const allocator = createPostIdArchivePathAllocator(new DownloadUtils(), {
+      postDirectories: new Map(),
+      assetNames: new Map([['p1', new Map(names)]]),
+    });
+    const added = makeBodyFile({ kind: 'image', assetId: 'added' }, '追加', '.png');
+    expect(allocator.allocateAssetPaths(makePost('p1', '投稿', [added])).files).toEqual([
+      { key: added.key, archiveName: '011.png' },
+    ]);
+  });
+
   test('既存アセットの番号を凍結し、削除済み番号を新しいアセットへ再利用しない', () => {
     const allocator = createPostIdArchivePathAllocator(new DownloadUtils(), {
       postDirectories: new Map(),
@@ -227,6 +250,27 @@ describe('投稿内ファイル', () => {
         assetNames: new Map([['p1', new Map([['file:a', '旧名.bin']])]]),
       }).allocateAssetPaths(makePost('p1', '投稿')),
     ).toThrow('数字連番が不正です');
+  });
+
+  test.each([
+    ['投稿ディレクトリ名', { p1: '同名 [p1]', p2: '同名 [P1]' }, {}],
+    ['アセット名', {}, { 'image:a': '001.jpg', 'file:b': '001.JPG' }],
+  ])('大文字と小文字だけが違う凍結済みの%sを拒否する (展開したときに片方が失われるため)', (_name, directories, assets) => {
+    expect(() =>
+      createPostIdArchivePathAllocator(new DownloadUtils(), {
+        postDirectories: new Map(Object.entries(directories)),
+        assetNames: new Map([['p1', new Map(Object.entries(assets))]]),
+      }),
+    ).toThrow('重複しています');
+  });
+
+  test('パスの区切りを含む凍結済みのアセット名を拒否する (投稿ディレクトリの外に書かないため)', () => {
+    expect(() =>
+      createPostIdArchivePathAllocator(new DownloadUtils(), {
+        postDirectories: new Map(),
+        assetNames: new Map([['p1', new Map([['file:a', '001.a/../../b']])]]),
+      }),
+    ).toThrow('凍結済みのアセット名');
   });
 
   test('凍結 Map を後から変更しても割り当ては変わらない', () => {
