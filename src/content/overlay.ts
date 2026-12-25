@@ -216,7 +216,7 @@ export type CompleteMessageParams = {
    * 差分ダウンロードの履歴の更新に失敗した理由 (Issue #56)。成功または記録対象外なら null。
    *
    * ZIP は保存できているので見出しは変えない。次回の差分判定がこの回を知らないという
-   * 事実だけを本文に足す (黙って落とすと、利用者は次回に全件取り直す理由が分からない)。
+   * 事実だけを本文に足す (黙って落とすと、保存した投稿が次回も選ばれる理由が利用者に伝わらない)。
    */
   historyError?: string | null;
 };
@@ -470,7 +470,7 @@ type ReviewContext = {
    * 収集時の観測 (カタログと走査実績) の記録に失敗した理由 (Issue #56)。成功なら null。
    *
    * 完了画面まで持ち越す。ここで落とすと、保存実績だけが記録されてカタログが古いまま残り、
-   * 次回また全件を取得することになる理由が利用者に伝わらない。
+   * 保存した投稿が次回も「前回保存済み」にならない理由が利用者に伝わらない。
    */
   observationError: string | null;
   /** 導出待ちのタイマー。連続した操作で導出が何度も走るのを 1 回にまとめる */
@@ -491,9 +491,7 @@ export class OverlayController {
    * 削除の途中で始まった読み込みは、まだ消える前の storage を読む。世代だけで守ると、
    * パネルを閉じて開き直したときに新しい世代の読み込みが旧履歴を戻してしまう。
    *
-   * Promise を持つのは、**収集がこれを待ってから読む**ため。待たずに読むと、削除が
-   * まだ適用されていない storage を読んで「削除したはずの履歴」から、前回保存済みの表示と
-   * 過去の archive 名を復活させる。
+   * Promise を持つのは、**収集がこれを待ってから読む**ため (理由は `acquireHistoryForCollect`)。
    */
   private readonly deletingCreators = new Map<string, Promise<unknown>>();
   /** 履歴を一度でも読み終えたか。設定画面の表示を「確認中」と分けるために持つ */
@@ -861,8 +859,8 @@ export class OverlayController {
   /**
    * この creator の履歴を消す (Issue #56 の利用者の操作)。
    *
-   * 消してよいかは利用者に確かめる。消すと次回は全件を取得することになるので、
-   * 誤操作の代償が通信量と待ち時間になる。
+   * 消してよいかは利用者に確かめる。消すと、次回は保存済みの投稿も選ばれた状態で始まり、
+   * 過去の ZIP と同じ archive 名も使えなくなる。
    */
   private async forgetHistory(button: HTMLButtonElement) {
     const creatorId = this.pageType?.creatorId;
@@ -888,7 +886,7 @@ export class OverlayController {
     if (this.pageType?.creatorId !== creatorId) return;
     if (!response.ok) {
       if (this.historyGeneration === generation) {
-        // 消せていないので元に戻す。戻さないと、履歴があるのに全件取得になる
+        // 消せていないので元に戻す。戻さないと、履歴があるのに設定画面が「記録はありません」と表示する
         this.history = previous;
         this.historyLoaded = true;
       } else {
@@ -1772,7 +1770,7 @@ export class OverlayController {
         return;
       }
 
-      // 収集で分かったことは ZIP を作るかに関わらず記録する。全件が省かれた回は ZIP を
+      // 収集で分かったことは ZIP を作るかに関わらず記録する。review で保存せずに終えた回は ZIP を
       // 作らないので、ここで書かないと走査実績と最終利用時刻がその回だけ残らない
       const observationError = await recordObservation(creatorId, result, signal, run);
       if (!signal.aborted) {

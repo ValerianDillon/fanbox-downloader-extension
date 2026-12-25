@@ -147,7 +147,8 @@ export function isPostSavedForSelection(
  * 引き継ぐ**。
  *
  * 投稿詳細を再取得するかはここでは見ない。**再取得は凍結名を捨てる理由にならない**ためで、
- * 製品の収集フローは常に詳細を取得し、この関数が返す履歴を archive 名と前回保存済みの判定に使う。
+ * 製品の収集フローは保存実績を理由に詳細の取得を省かず、この関数が返す履歴を archive 名と
+ * 前回保存済みの判定に使う。
  * 混ぜると、再取得しただけで投稿とアセットの archive 名が付け替わる。
  * @param history 読み込み済みの履歴
  * @param creatorId これから収集する creator
@@ -159,14 +160,15 @@ export function historyForCollect(history: CreatorHistory | null, creatorId: str
 /**
  * 収集に使う履歴を取り直す (Issue #56)。
  *
- * **進行中の削除を待ってから読む。** 待たずに読むと、削除がまだ適用されていない storage を
- * 読んで「削除したはずの履歴」から、前回保存済みの判定と過去の archive 名を引き継ぐ。
+ * **進行中の削除を待ってから読む。** 削除の前の履歴を読むと「削除したはずの履歴」から、
+ * 前回保存済みの判定と過去の archive 名を引き継ぐ。読み出しは service worker のキューでも削除の後に
+ * 並ぶが、`read` がどの経路で読んでも順序が保たれるように、ここでも待つ。
  * 削除ボタンを無効にするだけでは、収集ボタンは押せるので防げない。
  *
  * 画面が持っている値を使わないのは、別のタブで削除されてもこちらのメモリ上の履歴は
  * 消えないためである。
  * @param pendingDelete このタブで進行中の削除の応答 (無ければ undefined)
- * @param read storage から読む処理
+ * @param read 履歴を読む処理
  */
 export async function acquireHistoryForCollect(
   pendingDelete: Promise<unknown> | undefined,

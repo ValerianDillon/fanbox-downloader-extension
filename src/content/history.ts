@@ -45,7 +45,7 @@ export async function readCreatorHistory(creatorId: string): Promise<CreatorHist
 }
 
 /**
- * 差分判定に使う履歴を service worker 経由で読む (Issue #56)。
+ * 収集に使う履歴を service worker 経由で読む (Issue #56)。
  *
  * **設定画面の表示用の読み出し (`readCreatorHistory`) とは分ける。**
  * こちらは `historyRemove` と同じキューを通るので、**別のタブが削除している最中でも、
@@ -53,7 +53,7 @@ export async function readCreatorHistory(creatorId: string): Promise<CreatorHist
  * 始めた収集が、削除前の履歴から前回保存済みの判定と過去の archive 名を引き継ぎうる。
  *
  * 表示用まで往復にしないのは、パネルを開くたびに service worker の起動待ちが入るためである。
- * 表示が古くても実害は無い (省略の判断には使わない)。
+ * 表示が古くても実害は無い (収集に使う履歴は、収集の直前にこの関数で読み直す)。
  *
  * 読めなければ null に倒す。応答が想定外・service worker が失敗を返した・例外、のいずれでも
  * 「履歴が無い」と同じ扱いにする (再ダウンロードになるだけである)。

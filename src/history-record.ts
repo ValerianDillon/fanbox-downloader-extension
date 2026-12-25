@@ -1087,7 +1087,7 @@ export function decodeCreatorHistoryUpdate(value: unknown): CreatorHistoryUpdate
 }
 
 /**
- * 受け取ったメッセージを履歴の書き込み要求として復号する。読めなければ null。
+ * 受け取ったメッセージを履歴の要求 (書き込み、削除、読み出し) として復号する。読めなければ null。
  *
  * `creatorId` を欠いた `historyRemove` をそのまま通すと `fbdlHistory:undefined` を消しにいく
  * (`undefined` という creatorId の履歴を実際に消しうる)。
