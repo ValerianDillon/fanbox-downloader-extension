@@ -1354,7 +1354,7 @@ describe('履歴レコードの復号', () => {
     expect(
       decodeCreatorHistory({ ...history, catalog: [history.catalog[0], history.catalog[0]] }, 'creator-1'),
     ).toBeNull();
-    // ディレクトリ名まで同じだと、名前の衝突の検査が先に拒否する
+    // ディレクトリ名まで同じだと、重複の検査が無くても、後の名前の衝突の検査が拒否する
     const [post] = history.saved;
     const renamed = { ...post, generations: [{ ...post.generations[0], archiveDirectory: 'post-1-renamed' }] };
     expect(decodeCreatorHistory({ ...history, saved: [renamed] }, 'creator-1')).not.toBeNull();
@@ -1375,7 +1375,13 @@ describe('履歴レコードの復号', () => {
       ...makeSavedAsset('asset-2', 'written', 50),
       archiveFormatVersion: 1,
     };
-    const current = { ...storedRichHistory(2), saved: [{ ...record, retainedNames: [retained] }] };
+    const generations = record.generations as Record<string, unknown>[];
+    // 保存済みの判定に使われない古い世代も持たせ、その項目も壊す
+    const older = { ...generations[0], revision: 'revision-0', savedAt: 50 };
+    const current = {
+      ...storedRichHistory(2),
+      saved: [{ ...record, generations: [...generations, older], retainedNames: [retained] }],
+    };
     const legacy = storedRichHistory(1);
     // 保存形式 1 の bodyWritten の欠落は、本文を保存済みとして移行する
     const cases = [
@@ -1387,7 +1393,10 @@ describe('履歴レコードの復号', () => {
 
     for (const { base, optional } of cases) {
       expect(decodeCreatorHistory(base, 'creator-1')).not.toBeNull();
-      const readable = corruptOneField(base, { optional, nullable: [...NULLABLE_KEYS, 'scan'] })
+      const corrupted = corruptOneField(base, { optional, nullable: [...NULLABLE_KEYS, 'scan'] });
+      // 対象が減ったまま通らないよう、末端の項目まで壊していることも確認する
+      expect(corrupted.some(({ what }) => /^saved\..*assets\.\[0\]\.outcome を消す$/.test(what))).toBe(true);
+      const readable = corrupted
         .filter(({ value }) => decodeCreatorHistory(value, 'creator-1') !== null)
         .map(({ what }) => what);
       expect(readable).toEqual([]);
@@ -1398,7 +1407,7 @@ describe('履歴レコードの復号', () => {
     for (const format of [1, 2] as const) {
       const value = patchGeneration(storedRichHistory(format), (generation) => ({
         ...generation,
-        // 名前まで同じだと、名前の衝突の検査が先に拒否する
+        // 名前まで同じだと、重複の検査が無くても、後の名前の衝突の検査が拒否する
         assets: [firstAsset(generation), { ...firstAsset(generation), archiveName: 'renamed.png', outcome: 'failed' }],
       }));
       expect({ format, decoded: decodeCreatorHistory(value, 'creator-1') }).toEqual({ format, decoded: null });
@@ -1559,12 +1568,12 @@ describe('差分とメッセージの復号', () => {
     };
 
     expect(decodeHistoryMessage(message)).not.toBeNull();
-    const readable = corruptOneField(message, {
+    const corrupted = corruptOneField(message, {
       optional: ['size', 'catalog', 'saved', 'scan'],
       nullable: NULLABLE_KEYS,
-    })
-      .filter(({ value }) => decodeHistoryMessage(value) !== null)
-      .map(({ what }) => what);
+    });
+    expect(corrupted.map(({ what }) => what)).toContain('update.saved.[0].assets.[0].outcome を消す');
+    const readable = corrupted.filter(({ value }) => decodeHistoryMessage(value) !== null).map(({ what }) => what);
     expect(readable).toEqual([]);
   });
 
