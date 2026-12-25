@@ -59,7 +59,7 @@ describe('コンテンツスクリプトの履歴クライアント', () => {
     expect(await readCreatorHistoryForCollect('creator-1')).toEqual(history);
   });
 
-  test('readCreatorHistoryForCollect は失敗や想定外の応答を null に倒す (読めない履歴で省略しないため)。', async () => {
+  test('readCreatorHistoryForCollect は失敗や想定外の応答を null に倒す (読めない履歴で保存済みと判定しないため)。', async () => {
     for (const response of [{ ok: false, error: 'x' }, undefined, { ok: true, history: { broken: true } }]) {
       installChrome({ runtime: { sendMessage: async () => response } });
       expect(await readCreatorHistoryForCollect('creator-1')).toBeNull();

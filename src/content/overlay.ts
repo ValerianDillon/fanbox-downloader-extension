@@ -1728,7 +1728,7 @@ export class OverlayController {
     run.setSnapshot(() => ({ key: `${stage}:${done}`, fields: { stage, done, total } }));
 
     try {
-      // 進行中の削除を待ってから storage を読み直す (理由は acquireHistoryForCollect の JSDoc)。
+      // 進行中の削除を待ってから履歴を読み直す (理由は acquireHistoryForCollect の JSDoc)。
       // 保存先の確保は review の確定時なので、ここで待ってもユーザアクティベーションは失効しない
       const { creatorId } = pageType;
       const history = await acquireHistoryForCollect(this.deletingCreators.get(creatorId), () =>

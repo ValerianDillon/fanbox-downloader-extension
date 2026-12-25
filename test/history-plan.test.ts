@@ -400,7 +400,7 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
 });
 
 describe('収集に渡す履歴の選別', () => {
-  test('creator が一致する履歴だけを渡す (SPA 遷移で別の creator の保存実績を根拠に省略しないため)。', () => {
+  test('creator が一致する履歴だけを渡す (SPA 遷移で別の creator の保存実績を根拠に保存済みと判定しないため)。', () => {
     const history = makeHistory();
 
     expect(historyForCollect(history, 'c1')).toBe(history);
@@ -413,7 +413,7 @@ describe('収集に渡す履歴の選別', () => {
 });
 
 describe('収集に使う履歴の取り直し', () => {
-  test('進行中の削除が終わってから読む (まだ適用されていない storage を読んで削除済みの履歴で省略しないため)。', async () => {
+  test('進行中の削除が終わってから読む (削除したはずの履歴で保存済みと判定しないため)。', async () => {
     const order: string[] = [];
     let resolveDelete = () => {};
     const pendingDelete = new Promise<void>((resolve) => {

@@ -44,8 +44,8 @@ export function buildFrozenArchiveNames(history: CreatorHistory): FrozenArchiveN
  * allocator が弾く名前が残りうる。ここで捕らえずに投げさせると、**破損した履歴が次の
  * ダウンロードごと止める**。
  *
- * 履歴を無いものとして扱うのは差分判定も含めてである。名前を作り直すと決めた履歴を
- * 根拠に `post.info` を省くと、省いた投稿と作り直した名前の対応が取れなくなる。
+ * 履歴を無いものとして扱うのは、前回保存済みの判定も含めてである。名前を作り直すと決めた履歴で
+ * 保存済みと判定すると、判定の根拠にした過去の ZIP と、作り直した名前の対応が取れなくなる。
  * @param utils 採番に使うユーティリティ
  * @param history 読み出した履歴 (無ければ null)
  */
