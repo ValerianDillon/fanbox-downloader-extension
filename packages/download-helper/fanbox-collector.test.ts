@@ -399,6 +399,66 @@ describe('addByPostInfo - 未知値の正規化', () => {
     expect(firstPost(m).htmlText).not.toContain('rawJson');
   });
 
+  describe('html の埋め込み', () => {
+    function renderHtmlEmbed(html: string, type = 'html'): string {
+      const m = createManage();
+      addByPostInfo(
+        m,
+        candidate({
+          type: 'article',
+          body: articleBody({
+            blocks: [{ type: 'url_embed', urlEmbedId: 'ue1' }],
+            urlEmbedMap: { ue1: { id: 'ue1', type, html } },
+          }),
+        }),
+      );
+      return firstPost(m).htmlText;
+    }
+
+    test.each([
+      ['src が最後の属性', '<iframe width="1" src="https://video.example/1"></iframe>', 'https://video.example/1'],
+      [
+        'src の後に別の属性',
+        '<iframe src="https://video.example/1" allow="autoplay" allowfullscreen></iframe>',
+        'https://video.example/1',
+      ],
+      [
+        '後ろに別の要素の src',
+        '<iframe src="https://video.example/1"></iframe><script src="https://video.example/a.js"></script>',
+        'https://video.example/1',
+      ],
+      ['属性の間に改行', '<iframe\n  src="https://video.example/1"\n></iframe>', 'https://video.example/1'],
+      ['前の属性の値に >', '<iframe title="A > B" src="https://video.example/1"></iframe>', 'https://video.example/1'],
+      [
+        '読み込みを遅らせる data-src',
+        '<iframe data-src="https://video.example/1"></iframe>',
+        'https://video.example/1',
+      ],
+      [
+        'src にエスケープした &',
+        '<iframe src="https://video.example/1?a=1&amp;b=2"></iframe>',
+        'https://video.example/1?a=1&amp;b=2',
+      ],
+    ])('iframe の URL だけをリンクにする: %s', (_name, html, href) => {
+      for (const type of ['html', 'html.card']) {
+        const refs = [...renderHtmlEmbed(html, type).matchAll(/ href="([^"]*)"/g)].map((it) => it[1]);
+        expect(refs).toEqual([href]);
+      }
+    });
+
+    test.each([
+      ['<p>説明 & 補足</p>', '&lt;p&gt;説明 &amp; 補足&lt;/p&gt;'],
+      [
+        '<iframe title="x"></iframe><script src="https://video.example/a.js"></script>',
+        '&lt;iframe title=&quot;x&quot;&gt;&lt;/iframe&gt;&lt;script src=&quot;https://video.example/a.js&quot;&gt;&lt;/script&gt;',
+      ],
+    ])('iframe の URL が無ければ、受け取った HTML を文字として残す: %s', (html, escaped) => {
+      const rendered = renderHtmlEmbed(html);
+      expect(rendered).toContain(escaped);
+      expect(rendered).not.toContain(' href=');
+    });
+  });
+
   test('シリアライズできない未知 url_embed は登録前に invalid にする', () => {
     // 描画中に JSON.stringify が落ちると、投稿を登録した後で本文生成に失敗し空の投稿が残る
     const circular: Record<string, unknown> = { id: 'ue1', type: 'video' };
