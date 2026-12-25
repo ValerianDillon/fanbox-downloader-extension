@@ -12,7 +12,7 @@ paths:
 
 - **テストビルド専用コードは通常ビルドに残さない。** content script は ISOLATED world で動き、Playwright (MAIN world) から状態を直接読めない。そのためテストビルドのみ `data-fbdl-*` 属性や `globalThis.__fbdlTestState` で状態を publish する
   - `--define` + dead code elimination で消え、post-build 検証が通常ビルドの成果物を fail-closed で確認する
-- smoke test の責務は「FAB クリック → 収集 → ファイル取得 → ZIP 生成の完走」まで
+- e2e (`bun run test:smoke`) は、収集から ZIP の生成までの完走と、単体テストでは確認できないブラウザ上の挙動 (パネルの操作、ページの移動、診断ログ、分割転送) を確認する
 - 分割転送 (Issue #22) は `e2e/large-media.spec.ts` が 48 MiB / 64 MiB 超のファイルを SHA-256 で照合する。50 MiB 級の fixture はリポジトリに置かずテスト実行時に生成する
 - 実ファイル保存と mtime 検証は smoke test の対象外 (`showSaveFilePicker` はネイティブダイアログを要求し自動化できない)。`publishedDatetime` の mtime 反映は `test/downloader.test.ts` でカバー
 - **失敗経路だけを assert するテストは、実装が常に失敗を返しても通る。** 値を返す関数には成功経路の値を必ず 1 件は assert する
