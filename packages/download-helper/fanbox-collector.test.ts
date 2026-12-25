@@ -413,6 +413,12 @@ describe('addByPostInfo - 未知値の正規化', () => {
         'https://video.example/1',
       ],
       ['属性の間に改行', '<iframe\n  src="https://video.example/1"\n></iframe>', 'https://video.example/1'],
+      ['前の属性の値に >', '<iframe title="A > B" src="https://video.example/1"></iframe>', 'https://video.example/1'],
+      [
+        '読み込みを遅らせる data-src',
+        '<iframe data-src="https://video.example/1"></iframe>',
+        'https://video.example/1',
+      ],
       [
         'src にエスケープした &',
         '<iframe src="https://video.example/1?a=1&amp;b=2"></iframe>',
@@ -426,11 +432,14 @@ describe('addByPostInfo - 未知値の正規化', () => {
     });
 
     test.each([
-      '<p>説明 & 補足</p>',
-      '<iframe title="x"></iframe><script src="https://video.example/a.js"></script>',
-    ])('iframe の URL が無ければ、受け取った HTML を文字として残す: %s', (html) => {
+      ['<p>説明 & 補足</p>', '&lt;p&gt;説明 &amp; 補足&lt;/p&gt;'],
+      [
+        '<iframe title="x"></iframe><script src="https://video.example/a.js"></script>',
+        '&lt;iframe title=&quot;x&quot;&gt;&lt;/iframe&gt;&lt;script src=&quot;https://video.example/a.js&quot;&gt;&lt;/script&gt;',
+      ],
+    ])('iframe の URL が無ければ、受け取った HTML を文字として残す: %s', (html, escaped) => {
       const rendered = renderHtmlEmbed(html);
-      expect(rendered).toContain(DownloadManage.utils.escapeHtml(html));
+      expect(rendered).toContain(escaped);
       expect(rendered).not.toContain(' href=');
     });
   });

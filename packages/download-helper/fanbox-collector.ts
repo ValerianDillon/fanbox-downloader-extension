@@ -900,9 +900,10 @@ export function addByPostInfo(downloadManage: DownloadManage, postInfo: PostInfo
                   return postObject.getLinkTag(urlEmbedInfo.url, urlEmbedInfo.host);
                 case 'html':
                 case 'html.card': {
+                  // 属性値を引用符ごと読み飛ばすのは、値に > を書けるためである。
                   // 属性値の中の & は &amp; と書かれるので、リンクにする前に戻す (getLinkTag が改めてエスケープする)
                   const iframeUrl = urlEmbedInfo.html
-                    .match(/<iframe\b[^>]*?\ssrc="(http[^"]*)"/)?.[1]
+                    .match(/<iframe\b(?:"[^"]*"|[^>"])*?\bsrc="(http[^"]*)"/)?.[1]
                     .replaceAll('&amp;', '&');
                   return iframeUrl
                     ? postObject.getLinkTag(iframeUrl, 'iframe link')
