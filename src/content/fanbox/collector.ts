@@ -538,7 +538,7 @@ async function getItemsByCreator(
         }
         // 前回と変わっておらず、全アセットを保存できている投稿は post.info を発行しない。
         // 省いた投稿は DownloadObject に入らないので、今回の ZIP にも含まれない (差分 ZIP の意味論)。
-        // overlay からの収集は `skipPreviouslySaved` を渡さないので、ここでは省かれない
+        // overlay からの収集は `skipPreviouslySaved` に false を渡すので、ここでは省かれない
         if (canSkipPostInfo(history, post.id, listedRevisions.get(post.id) ?? null)) {
           seenPostIds.add(post.id);
           listOnlyDecisions.set(post.id, 'history-skipped');

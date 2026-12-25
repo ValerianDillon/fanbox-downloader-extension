@@ -860,7 +860,7 @@ export class OverlayController {
    * この creator の履歴を消す (Issue #56 の利用者の操作)。
    *
    * 消してよいかは利用者に確かめる。消すと、次回は保存済みの投稿も選ばれた状態で始まり、
-   * 過去の ZIP と同じ archive 名も使えなくなる。
+   * 後から編集された投稿は、過去の ZIP と違う archive 名になりうる。
    */
   private async forgetHistory(button: HTMLButtonElement) {
     const creatorId = this.pageType?.creatorId;
