@@ -59,7 +59,7 @@ describe('コンテンツスクリプトの履歴クライアント', () => {
     expect(await readCreatorHistoryForCollect('creator-1')).toEqual(history);
   });
 
-  test('readCreatorHistoryForCollect は失敗や想定外の応答を null に倒す (読めない履歴で省略しないため)。', async () => {
+  test('readCreatorHistoryForCollect は失敗や想定外の応答を null に倒す (読めない履歴で保存済みと判定しないため)。', async () => {
     for (const response of [{ ok: false, error: 'x' }, undefined, { ok: true, history: { broken: true } }]) {
       installChrome({ runtime: { sendMessage: async () => response } });
       expect(await readCreatorHistoryForCollect('creator-1')).toBeNull();
@@ -86,7 +86,7 @@ describe('コンテンツスクリプトの履歴クライアント', () => {
     await expect(readCreatorHistory('creator-1')).resolves.toBeNull();
   });
 
-  test('保存済みの正常なレコードを readCreatorHistory で読める (content script が差分判定の材料を取得するため)。', async () => {
+  test('保存済みの正常なレコードを readCreatorHistory で読める (設定画面に保存済みの件数を出すため)。', async () => {
     const history = mergeCreatorHistory(null, update);
     backing.set(historyKeyFor(update.creatorId), history);
 

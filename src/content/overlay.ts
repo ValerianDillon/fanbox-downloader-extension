@@ -216,7 +216,7 @@ export type CompleteMessageParams = {
    * 差分ダウンロードの履歴の更新に失敗した理由 (Issue #56)。成功または記録対象外なら null。
    *
    * ZIP は保存できているので見出しは変えない。次回の差分判定がこの回を知らないという
-   * 事実だけを本文に足す (黙って落とすと、利用者は次回に全件取り直す理由が分からない)。
+   * 事実だけを本文に足す (黙って落とすと、保存した投稿が次回も選ばれる理由が利用者に伝わらない)。
    */
   historyError?: string | null;
 };
@@ -374,20 +374,6 @@ export function joinHistoryErrors(observationError: string | null, saveError: st
 }
 
 /**
- * 差分ダウンロードの履歴を記録する (Issue #56)。失敗したらその理由を返す。
- *
- * **中断で終わった実行は記録しない。** 書けたと確認できていないものを保存済みとして扱わない。
- * `downloadZip` は中断されても ZIP を閉じて正常に戻るので、ここで見ないと途中までの結果を
- * 保存実績にしてしまう。
- *
- * 判断は `zip.aborted` だけで行い、`signal.aborted` は見ない。**全データを書き終えた後、
- * `close()` の実行中に中断された場合は `zip.aborted` が false のまま返る** (共有層が
- * 「書けているものを誤って中断と報告しない」ためにそうしている)。signal で判断すると、
- * 完成した ZIP の実績を捨てて次回また全件取得することになる。
- *
- * 記録の失敗は ZIP の失敗ではないので例外にせず、完了画面に併記するための文言を返す。
- */
-/**
  * 収集で分かったこと (観測カタログと走査実績) を記録する (Issue #56)。失敗したらその理由を返す。
  *
  * ZIP を作るかに関わらず送る。理由は `buildObservationUpdate` の JSDoc を参照。
@@ -407,6 +393,20 @@ export async function recordObservation(
   }
 }
 
+/**
+ * 差分ダウンロードの履歴を記録する (Issue #56)。失敗したらその理由を返す。
+ *
+ * **中断で終わった実行は記録しない。** 書けたと確認できていないものを保存済みとして扱わない。
+ * `downloadZip` は中断されても ZIP を閉じて正常に戻るので、ここで見ないと途中までの結果を
+ * 保存実績にしてしまう。
+ *
+ * 判断は `zip.aborted` だけで行い、`signal.aborted` は見ない。**全データを書き終えた後、
+ * `close()` の実行中に中断された場合は `zip.aborted` が false のまま返る** (共有層が
+ * 「書けているものを誤って中断と報告しない」ためにそうしている)。signal で判断すると、
+ * 完成した ZIP の実績を捨て、次回も同じ投稿を保存していないものとして選ぶことになる。
+ *
+ * 記録の失敗は ZIP の失敗ではないので例外にせず、完了画面に併記するための文言を返す。
+ */
 export async function recordHistory(
   ctx: Pick<ReviewContext, 'creatorId' | 'result'>,
   manifest: DownloadManifest,
@@ -426,12 +426,6 @@ export async function recordHistory(
 }
 
 /**
- * review 画面 (収集完了からダウンロード対象の確定まで) が保持する状態 (Issue #55)。
- *
- * 収集結果 (`result`) は確定後も保持する。完了画面は収集フェーズの失敗件数も併記するため、
- * ZIP フェーズが終わった時点でも必要になる。
- */
-/**
  * 検証を通ったダウンロード対象。
  *
  * `manifest` は保存実績を記録するときに `AssetKey` を引き当てるために持つ
@@ -444,6 +438,12 @@ type PreparedDownload = {
   readonly manifest: DownloadManifest;
 };
 
+/**
+ * review 画面 (収集完了からダウンロード対象の確定まで) が保持する状態 (Issue #55)。
+ *
+ * 収集結果 (`result`) は確定後も保持する。完了画面は収集フェーズの失敗件数も併記するため、
+ * ZIP フェーズが終わった時点でも必要になる。
+ */
 type ReviewContext = {
   readonly creatorId: string;
   readonly result: CollectResult;
@@ -470,7 +470,7 @@ type ReviewContext = {
    * 収集時の観測 (カタログと走査実績) の記録に失敗した理由 (Issue #56)。成功なら null。
    *
    * 完了画面まで持ち越す。ここで落とすと、保存実績だけが記録されてカタログが古いまま残り、
-   * 次回また全件を取得することになる理由が利用者に伝わらない。
+   * 保存した投稿が次回も「前回保存済み」にならない理由が利用者に伝わらない。
    */
   observationError: string | null;
   /** 導出待ちのタイマー。連続した操作で導出が何度も走るのを 1 回にまとめる */
@@ -491,9 +491,7 @@ export class OverlayController {
    * 削除の途中で始まった読み込みは、まだ消える前の storage を読む。世代だけで守ると、
    * パネルを閉じて開き直したときに新しい世代の読み込みが旧履歴を戻してしまう。
    *
-   * Promise を持つのは、**収集がこれを待ってから読む**ため。待たずに読むと、削除が
-   * まだ適用されていない storage を読んで「削除したはずの履歴」で `post.info` を省く
-   * (確認文の「次回は全件を取得します」に反する)。
+   * Promise を持つのは、**収集がこれを待ってから読む**ため (理由は `acquireHistoryForCollect`)。
    */
   private readonly deletingCreators = new Map<string, Promise<unknown>>();
   /** 履歴を一度でも読み終えたか。設定画面の表示を「確認中」と分けるために持つ */
@@ -590,7 +588,7 @@ export class OverlayController {
 
   setPageType(pageType: PageType) {
     // SPA 遷移で creator が変わったら、読み込み済みの履歴も進行中の読み込みも捨てる。
-    // 残すと別の creator の保存実績を根拠に post.info を省きうる (Issue #56)
+    // 残すと別の creator の保存実績を、この creator の設定画面に表示しうる (Issue #56)
     const previous = this.pageType;
     if (pageType?.creatorId !== previous?.creatorId) {
       this.history = null;
@@ -861,8 +859,8 @@ export class OverlayController {
   /**
    * この creator の履歴を消す (Issue #56 の利用者の操作)。
    *
-   * 消してよいかは利用者に確かめる。消すと次回は全件を取得することになるので、
-   * 誤操作の代償が通信量と待ち時間になる。
+   * 消してよいかは利用者に確かめる。消すと、次回は保存済みの投稿も選ばれた状態で始まり、
+   * 後から編集された投稿は、過去の ZIP と違う archive 名になりうる。
    */
   private async forgetHistory(button: HTMLButtonElement) {
     const creatorId = this.pageType?.creatorId;
@@ -870,10 +868,10 @@ export class OverlayController {
     if (!confirm(`@${creatorId} の保存済みの記録を削除しますか (次回は全件を取得します)`)) return;
     button.disabled = true;
     // 進行中の読み込みを無効にしてから消す。無効にしないと、削除の前に始まった読み込みが
-    // 後から解決して、消したはずの履歴をメモリ上へ戻す (その履歴で post.info を省きうる)
+    // 後から解決して、消したはずの履歴をメモリ上へ戻す
     const generation = ++this.historyGeneration;
-    // 応答を待つ間に収集を始められるので、メモリ上の履歴もここで落とす。落とさないと
-    // 「削除したつもり」の履歴を根拠に post.info が省かれる
+    // メモリ上の履歴もここで落とす。落とさないと、応答を待つ間に描き直した設定画面に
+    // 「削除したつもり」の履歴が表示される
     const previous = this.history;
     this.history = null;
     const pending = removeCreatorHistory(creatorId);
@@ -888,7 +886,7 @@ export class OverlayController {
     if (this.pageType?.creatorId !== creatorId) return;
     if (!response.ok) {
       if (this.historyGeneration === generation) {
-        // 消せていないので元に戻す。戻さないと、履歴があるのに全件取得になる
+        // 消せていないので元に戻す。戻さないと、履歴があるのに設定画面が「記録はありません」と表示する
         this.history = previous;
         this.historyLoaded = true;
       } else {
@@ -1730,7 +1728,7 @@ export class OverlayController {
     run.setSnapshot(() => ({ key: `${stage}:${done}`, fields: { stage, done, total } }));
 
     try {
-      // 進行中の削除を待ってから storage を読み直す (理由は acquireHistoryForCollect の JSDoc)。
+      // 進行中の削除を待ってから履歴を読み直す (理由は acquireHistoryForCollect の JSDoc)。
       // 保存先の確保は review の確定時なので、ここで待ってもユーザアクティベーションは失効しない
       const { creatorId } = pageType;
       const history = await acquireHistoryForCollect(this.deletingCreators.get(creatorId), () =>
@@ -1772,7 +1770,7 @@ export class OverlayController {
         return;
       }
 
-      // 収集で分かったことは ZIP を作るかに関わらず記録する。全件が省かれた回は ZIP を
+      // 収集で分かったことは ZIP を作るかに関わらず記録する。review で保存せずに終えた回は ZIP を
       // 作らないので、ここで書かないと走査実績と最終利用時刻がその回だけ残らない
       const observationError = await recordObservation(creatorId, result, signal, run);
       if (!signal.aborted) {

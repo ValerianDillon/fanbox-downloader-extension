@@ -634,7 +634,7 @@ export function findSavedPost(history: CreatorHistory, postId: string): SavedPos
  * 新しい観測を巻き戻す。
  *
  * 同じ時刻なら `complete` を両方が true のときだけ残す。同時刻に別の内容が観測されるのは
- * 想定していないが、そのときは `post.info` を取り直させる方が安全である。
+ * 想定していないが、そのときは「前回保存済み」と判定させない方が安全である。
  */
 function mergeCatalogPost(existing: CatalogPost, next: CatalogPost): CatalogPost {
   if (next.observedAt !== existing.observedAt) return next.observedAt > existing.observedAt ? next : existing;
@@ -643,8 +643,8 @@ function mergeCatalogPost(existing: CatalogPost, next: CatalogPost): CatalogPost
   if (catalogFingerprint(existing) === catalogFingerprint(next)) {
     return { ...next, complete: existing.complete && next.complete };
   }
-  // 同時刻に別の内容が観測されている。どちらが正しいか決められないので、`post.info` を
-  // 取り直させる。`complete` を両方の論理積にするだけでは足りない — 両方が complete でも
+  // 同時刻に別の内容が観測されている。どちらが正しいか決められないので、
+  // 「前回保存済み」と判定させない。`complete` を両方の論理積にするだけでは足りない — 両方が complete でも
   // アセットの構成が違えば、片方を採った時点で存在するアセットを見失う
   return { ...next, complete: false };
 }
@@ -658,7 +658,7 @@ function mergeCatalogPost(existing: CatalogPost, next: CatalogPost): CatalogPost
 function catalogFingerprint(post: CatalogPost): string {
   const assets = [...post.assets]
     .map((asset) => [assetIdentity(asset), asset.originalName, asset.extension, asset.size ?? null] as const)
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    .sort((a, b) => compareStrings(a[0], b[0]));
   return JSON.stringify([post.updatedDatetime, post.title, post.publishedDatetime, assets]);
 }
 
@@ -857,22 +857,9 @@ function decodeSavedGeneration(value: unknown): SavedGeneration | null {
 }
 
 function decodeRetainedName(value: unknown): RetainedName | null {
-  if (!isRecord(value)) return null;
-  const identity = decodeAssetIdentity(value);
-  if (identity === null || !isCount(value.archiveFormatVersion)) return null;
-  // 凍結名として allocator に渡りうるので、世代の記録のアセットと同じく使えない名前は弾く
-  if (typeof value.archiveName !== 'string' || describeUnusableSegment(value.archiveName) !== null) return null;
-  if (typeof value.zipName !== 'string' || value.zipName === '' || !isCount(value.savedAt)) return null;
-  const outcome = value.outcome;
-  if (outcome !== 'written' && outcome !== 'failed' && outcome !== 'name-only') return null;
-  return {
-    ...identity,
-    archiveFormatVersion: value.archiveFormatVersion,
-    archiveName: value.archiveName,
-    zipName: value.zipName,
-    savedAt: value.savedAt,
-    outcome,
-  };
+  if (!isRecord(value) || !isCount(value.archiveFormatVersion)) return null;
+  const asset = decodeSavedAsset(value);
+  return asset === null ? null : { ...asset, archiveFormatVersion: value.archiveFormatVersion };
 }
 
 /**
@@ -1045,9 +1032,10 @@ export function estimateChromeBytes(key: string, value: unknown): number {
 /**
  * content script から service worker へ送るメッセージ。
  *
- * **書き込みだけが service worker を経由する。** 読み出しは content script が
- * `chrome.storage.local` を直接引く (`get` は atomic なので書き込み途中の状態は見えない)。
- * 読みまで往復にすると、収集の入口で service worker の起動待ちが入る。
+ * 書き込みと、収集に使う履歴の読み出し (`historyRead`) は、service worker のキューで順に処理する。
+ * 設定画面の表示に使う読み出しは、content script が `chrome.storage.local` を直接引く
+ * (`get` は atomic なので書き込み途中の状態は見えない)。表示まで往復にすると、
+ * パネルを開くたびに service worker の起動待ちが入る。
  */
 export type HistoryMessage =
   | { readonly type: 'historyApply'; readonly update: CreatorHistoryUpdate }
@@ -1099,7 +1087,7 @@ export function decodeCreatorHistoryUpdate(value: unknown): CreatorHistoryUpdate
 }
 
 /**
- * 受け取ったメッセージを履歴の書き込み要求として復号する。読めなければ null。
+ * 受け取ったメッセージを履歴の要求 (書き込み、削除、読み出し) として復号する。読めなければ null。
  *
  * `creatorId` を欠いた `historyRemove` をそのまま通すと `fbdlHistory:undefined` を消しにいく
  * (`undefined` という creatorId の履歴を実際に消しうる)。

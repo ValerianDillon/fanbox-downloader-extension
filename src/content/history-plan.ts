@@ -44,8 +44,8 @@ export function buildFrozenArchiveNames(history: CreatorHistory): FrozenArchiveN
  * allocator が弾く名前が残りうる。ここで捕らえずに投げさせると、**破損した履歴が次の
  * ダウンロードごと止める**。
  *
- * 履歴を無いものとして扱うのは差分判定も含めてである。名前を作り直すと決めた履歴を
- * 根拠に `post.info` を省くと、省いた投稿と作り直した名前の対応が取れなくなる。
+ * 履歴を無いものとして扱うのは、前回保存済みの判定も含めてである。名前を作り直すと決めた履歴で
+ * 保存済みと判定すると、判定の根拠にした過去の ZIP と、作り直した名前の対応が取れなくなる。
  * @param utils 採番に使うユーティリティ
  * @param history 読み出した履歴 (無ければ null)
  */
@@ -143,10 +143,12 @@ export function isPostSavedForSelection(
  *
  * **creator の一致を必ず確かめる。** FANBOX は SPA なので、履歴を読み込んでから収集を
  * 始めるまでの間に別の creator へ遷移しうる。creator の違う履歴を渡すと、postId が
- * たまたま一致した投稿について**別の creator の保存実績を根拠に `post.info` を省く**。
+ * たまたま一致した投稿について**別の creator の保存実績で前回保存済みと判定し、その archive 名を
+ * 引き継ぐ**。
  *
  * 投稿詳細を再取得するかはここでは見ない。**再取得は凍結名を捨てる理由にならない**ためで、
- * 製品の収集フローは常に詳細を取得しながら、この関数が返す履歴を archive 名にだけ使う。
+ * 製品の収集フローは保存実績を理由に詳細の取得を省かず、この関数が返す履歴を archive 名と
+ * 前回保存済みの判定に使う。
  * 混ぜると、再取得しただけで投稿とアセットの archive 名が付け替わる。
  * @param history 読み込み済みの履歴
  * @param creatorId これから収集する creator
@@ -158,14 +160,15 @@ export function historyForCollect(history: CreatorHistory | null, creatorId: str
 /**
  * 収集に使う履歴を取り直す (Issue #56)。
  *
- * **進行中の削除を待ってから読む。** 待たずに読むと、削除がまだ適用されていない storage を
- * 読んで「削除したはずの履歴」で `post.info` を省く (確認文の「次回は全件を取得します」に反する)。
+ * **進行中の削除を待ってから読む。** 削除の前の履歴を読むと「削除したはずの履歴」から、
+ * 前回保存済みの判定と過去の archive 名を引き継ぐ。読み出しは service worker のキューでも削除の後に
+ * 並ぶが、`read` がどの経路で読んでも順序が保たれるように、ここでも待つ。
  * 削除ボタンを無効にするだけでは、収集ボタンは押せるので防げない。
  *
  * 画面が持っている値を使わないのは、別のタブで削除されてもこちらのメモリ上の履歴は
  * 消えないためである。
  * @param pendingDelete このタブで進行中の削除の応答 (無ければ undefined)
- * @param read storage から読む処理
+ * @param read 履歴を読む処理
  */
 export async function acquireHistoryForCollect(
   pendingDelete: Promise<unknown> | undefined,

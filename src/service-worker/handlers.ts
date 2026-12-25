@@ -223,7 +223,7 @@ export function setHistoryStoreForTest(store: HistoryStore | undefined): void {
 }
 
 /**
- * 履歴の書き込み要求を処理する。
+ * 履歴の要求 (書き込み、削除、読み出し) を処理する。
  *
  * **失敗を握りつぶさない。** 「ZIP は保存したが履歴の更新に失敗した」を利用者に表示するために、
  * 呼び出し元は成否を知る必要がある。ただし例外は伝播させず応答オブジェクトに畳む

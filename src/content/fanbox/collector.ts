@@ -509,8 +509,8 @@ async function getItemsByCreator(
           continue;
         }
         // 前回と変わっておらず、全アセットを保存できている投稿は post.info を発行しない。
-        // これが Issue #56 で実際に API コストを減らす箇所である。省いた投稿は
-        // DownloadObject に入らないので、今回の ZIP にも含まれない (差分 ZIP の意味論)
+        // 省いた投稿は DownloadObject に入らないので、今回の ZIP にも含まれない (差分 ZIP の意味論)。
+        // overlay からの収集は `skipPreviouslySaved` に false を渡すので、ここでは省かれない
         if (canSkipPostInfo(history, post.id, listedRevisions.get(post.id) ?? null)) {
           decideFromList(post.id, 'history-skipped');
           continue;
@@ -521,7 +521,7 @@ async function getItemsByCreator(
           // **一覧と詳細が同じ世代を指しているか確かめる。** エンドポイントごとにキャッシュの
           // 状態が違えば、一覧が新しい版を返しているのに詳細が古い版を返すことがありうる。
           // そのまま一覧の値を保存実績に付けると、取得できていない中身を「その版で保存済み」と
-          // 扱い、次回その投稿を丸ごと飛ばす。食い違ったら突き合わせには使わせない
+          // 扱い、次回の review でその投稿が最初から選択から外れる。食い違ったら突き合わせには使わせない
           // (今回取得できた中身は通常どおり保存する)
           if (listedRevisions.get(post.id) !== decodePostInfoUpdatedDatetime(info)) {
             listedRevisions.set(post.id, null);

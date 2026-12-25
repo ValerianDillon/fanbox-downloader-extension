@@ -161,7 +161,7 @@ describe('collect', () => {
     resetSharedBackoff();
   });
 
-  test('履歴に載っている変わらない投稿は post.info を発行しない (Issue #56 で実際に API コストを減らす箇所)', async () => {
+  test('履歴に載っている変わらない投稿は post.info を発行しない (skipPreviouslySaved を有効にした経路)', async () => {
     mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
     const requested = recordRequestedUrls();
 
@@ -195,7 +195,7 @@ describe('collect', () => {
     expect([result.postFailures.apiFailed, result.postFailures.unavailable, result.failedPageCount]).toEqual([0, 0, 0]);
   });
 
-  test('skipPreviouslySaved が false なら履歴があっても全件を取得する (前回保存分も取得する の経路)', async () => {
+  test('skipPreviouslySaved が false なら履歴があっても全件を取得する (拡張の画面から始めた収集の経路)', async () => {
     mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
     const requested = recordRequestedUrls();
 

@@ -199,7 +199,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     failedFileCount: 0,
   };
 
-  test('収集時の観測の記録に失敗したら完了画面に出す (保存実績だけ記録されて次回また全件になる理由を伝えるため)', () => {
+  test('収集時の観測の記録に失敗したら完了画面に出す (保存した投稿が次回も「前回保存済み」にならない理由を伝えるため)', () => {
     const message = buildCompleteMessage({ ...base, historyError: '収集の記録に失敗' });
 
     expect(message).toContain('収集の記録に失敗');
@@ -236,7 +236,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     expect(message.split('\n')[0]).toBe(COMPLETE_HEADLINE);
   });
 
-  test('履歴の更新に失敗したら次回が全件取得になることを本文に書く (黙って落とすと全件取り直す理由が分からないため)', () => {
+  test('履歴の更新に失敗したことを本文に書く (黙って落とすと、保存した投稿が次回も選ばれる理由が分からないため)', () => {
     const message = buildCompleteMessage({ ...base, historyError: 'storage が一杯です' });
 
     expect(message).toContain('storage が一杯です');

@@ -142,8 +142,7 @@ export function buildSavedPosts(
   }
   // **アセットを 1 つも持たない投稿にも実績を作る。** 本文だけの投稿は `zip.assets` に
   // 現れないので、書き込み結果からだけ組み立てると保存実績が永久にできず、
-  // 差分判定が一度も成立しない (カタログのアセットが空なら全件照合は成立するのに、
-  // 実績が無いという理由だけで毎回 post.info を取り直すことになる)
+  // 保存しても「前回保存済み」と判定されない
   return manifest.posts.map((post, postIndex) => ({
     postId: post.postId,
     archiveDirectory: post.archiveDirectory,
@@ -158,20 +157,20 @@ export function buildSavedPosts(
 /**
  * 収集で分かったこと (観測カタログと走査実績) を差分にする。
  *
- * **ZIP の保存とは別に送る。** 全投稿が「前回保存済み」で省かれた回は ZIP を作らないので、
+ * **ZIP の保存とは別に送る。** review で保存せずに終えた回は ZIP を作らないので、
  * 保存実績と一緒にしか送らないと、**確認しただけの回の走査実績と最終利用時刻が残らない**。
- * 残らないと、頻繁に確認しているだけの creator が LRU で先に捨てられ、次回は全件取り直しになる。
+ * 残らないと、頻繁に確認しているだけの creator が LRU で先に捨てられ、保存実績と過去の archive 名を失う。
  *
- * 観測だけでは `post.info` の省略は成立しない (省略は保存実績も要求する) ので、
- * 収集して保存しなかった回にこれを書いても取得済みとして扱われることはない。
+ * 前回保存済みの判定は保存実績も要求するので、収集して保存しなかった回にこれを書いても
+ * 保存済みとして扱われることはない。
  * @param creatorId 対象の creator
  * @param result 収集結果
  */
 export function buildObservationUpdate(creatorId: string, result: CollectResult): CreatorHistoryUpdate {
   // **単一投稿モードではカタログを更新しない。** 一覧を読んでいないので `updatedDatetime` を
   // 一覧の値と突き合わせられず、書けるのは `null` だけになる。それで既存のカタログを
-  // 置き換えると、次の creator 全体の収集で省略できたはずの投稿を取り直すことになる
-  // (取りこぼす向きではないが、避けられる無駄である)
+  // 置き換えると、保存した投稿が「前回保存済み」と判定されなくなる
+  // (取りこぼす向きではないが、同じ投稿をもう一度選ぶことになる)
   if (!result.scannedCreator) return { creatorId, at: result.collectedAt };
   const scan = buildScanRecord(result, result.collectedAt);
   const update: CreatorHistoryUpdate = {
