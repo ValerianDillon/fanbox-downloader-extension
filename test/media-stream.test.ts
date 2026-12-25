@@ -276,7 +276,7 @@ describe('fetchMediaViaPort', () => {
     expect(ports.map((p) => p.request?.ifRange)).toEqual([null, '"abc"']);
   });
 
-  test('引用符の無い ETag は If-Range に使わず、先頭から取り直す', async () => {
+  test('引用符の無い ETag は If-Range に使わず、ほかの validator が無ければ先頭から取り直す', async () => {
     const body = bytesOf(1000);
     const { connect, ports } = fakeConnect((_req, server) => {
       server.send(head({ ok: true, status: 200, contentLength: body.length, etag: 'abc' }));

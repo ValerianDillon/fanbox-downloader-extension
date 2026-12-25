@@ -104,7 +104,7 @@ type StreamOutcome =
  * 初回応答の ETag / Last-Modified を `If-Range` として渡すため、切断中に中身が差し替わっていたら
  * サーバは 200 (全体) を返し、先頭から取り直す (旧本文 prefix + 新本文 suffix の結合を防ぐ)。
  * `If-Range` を無視して 206 を返すサーバや中継に備え、206 の validator も突き合わせる。
- * - 206 かつ Content-Range が要求 offset と、validator が `If-Range` と一致 → 続きとして受け取り、Content-Range の total を全体長に採用する
+ * - 206 かつ Content-Range が要求 offset と、validator が `If-Range` と一致 (Last-Modified は無くてもよい) → 続きとして受け取り、Content-Range の total を全体長に採用する
  * - 200 (サーバが Range を無視 / If-Range 不一致) → 受信済みのぶんを捨てて先頭から受け直す
  * - 不一致な 206 → 失敗として上位の再試行に委ねる
  * - それ以外の成功 (204 等) → 受信済みのぶんを捨てて先頭から取り直す
