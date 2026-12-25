@@ -50,17 +50,19 @@ function deriveAllowedHostSuffixes(manifest: Manifest): string[] {
 }
 
 /**
- * WSLg の DISPLAY / WAYLAND_DISPLAY を取り除いた環境を返す。
+ * ブラウザに渡す環境変数を、起動に要るものだけに絞る。
  *
- * これらが設定されたまま headless Chromium を起動すると、最初の requestAnimationFrame の
- * 配送が 60〜100 秒止まる (2 フレーム目以降は 16ms で正常)。Playwright の actionability の
- * stable 判定は連続 2 フレームの bounding box 比較を待つため、最初の操作がそこで固まり、
- * 既定の 60 秒タイムアウトを超える。CI には元から設定されていないので影響しない。
+ * - 渡した変数は、失敗した試験の trace に値ごと入り、CI では公開の artifact になる。process.env を渡すと、
+ *   トークンなどの秘密も載りうる
+ * - WSLg の DISPLAY / WAYLAND_DISPLAY を渡して headless Chromium を起動すると、最初の
+ *   requestAnimationFrame の配送が 60〜100 秒止まる (2 フレーム目以降は 16ms で正常)。Playwright の
+ *   actionability の stable 判定は連続 2 フレームの bounding box 比較を待つため、最初の操作がそこで固まり、
+ *   既定の 60 秒タイムアウトを超える
  */
 function browserEnv(): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key === 'DISPLAY' || key === 'WAYLAND_DISPLAY') continue;
+  for (const key of ['HOME', 'LANG', 'PATH', 'TMPDIR']) {
+    const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
   return env;
