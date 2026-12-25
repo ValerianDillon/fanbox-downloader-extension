@@ -26,7 +26,7 @@ type Validator = 'etag' | 'weak-etag' | 'last-modified' | 'none';
 type ServerSpec = {
   readonly supportsRange: boolean;
   readonly validator: Validator;
-  /** `If-Range` を見ずに、いつも 206 を返す */
+  /** Range の要求に、`If-Range` を見ずに部分応答を返す */
   readonly ignoresIfRange: boolean;
   readonly sendsContentLength: boolean;
   /** 206 の Content-Range に全体長を書くか (`*` にするか) */

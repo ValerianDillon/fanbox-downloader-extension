@@ -105,7 +105,9 @@ describe('fetchMediaViaPort', () => {
         return;
       }
       expect(req.offset).toBe(400);
-      server.send(head({ ok: true, status: 206, contentLength: 600, contentRange: `bytes 400-999/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"v"', contentLength: 600, contentRange: `bytes 400-999/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(400)) });
       server.send({ type: 'end', bytes: 600 });
     });
@@ -143,7 +145,9 @@ describe('fetchMediaViaPort', () => {
         server.drop();
         return;
       }
-      server.send(head({ ok: true, status: 206, contentLength: 700, contentRange: `bytes 300-999/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"v"', contentLength: 700, contentRange: `bytes 300-999/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(300)) });
       server.send({ type: 'end', bytes: 700 });
     });
@@ -166,7 +170,9 @@ describe('fetchMediaViaPort', () => {
         return;
       }
       // 206 は total=1000 を示すが 400-899 (500 bytes) しか送らず end
-      server.send(head({ ok: true, status: 206, contentLength: 500, contentRange: `bytes 400-899/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"v"', contentLength: 500, contentRange: `bytes 400-899/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(400, 900)) });
       server.send({ type: 'end', bytes: 500 });
     });
@@ -187,7 +193,7 @@ describe('fetchMediaViaPort', () => {
         server.drop();
         return;
       }
-      server.send(head({ ok: true, status: 206, contentLength: 300, contentRange: 'bytes 300-599/*' }));
+      server.send(head({ ok: true, status: 206, etag: '"v"', contentLength: 300, contentRange: 'bytes 300-599/*' }));
       server.send({ type: 'chunk', data: b64(body.subarray(300)) });
       server.send({ type: 'end', bytes: 300 });
     });
@@ -201,6 +207,8 @@ describe('fetchMediaViaPort', () => {
   test.each([
     ['ETag', { etag: '"v1"' }, { etag: '"v2"' }],
     ['Last-Modified', { lastModified: 'Mon' }, { lastModified: 'Tue' }],
+    // RFC 9110 §15.3.7 では、206 でも ETag を省けない
+    ['ETag の有無', { etag: '"v1"' }, {}],
   ])('206 の %s が最初の応答と違えば、長さが合っても続きをつなげない (差し替わった本文を混ぜないため)', async (_name, first, second) => {
     const { connect } = fakeConnect((req, server) => {
       if (req.offset === 0) {
@@ -250,7 +258,15 @@ describe('fetchMediaViaPort', () => {
         server.drop();
         return;
       }
-      server.send(head({ ok: true, status: 206, contentLength: 600, contentRange: `bytes 400-999/${body.length}` }));
+      server.send(
+        head({
+          ok: true,
+          status: 206,
+          etag: '"abc"',
+          contentLength: 600,
+          contentRange: `bytes 400-999/${body.length}`,
+        }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(400)) });
       server.send({ type: 'end', bytes: 600 });
     });
@@ -258,6 +274,26 @@ describe('fetchMediaViaPort', () => {
     expect(await blobBytes(result)).toEqual(body);
     // 初回 (offset 0) は If-Range 無し、再開 (offset 400) は strong ETag を If-Range として送る
     expect(ports.map((p) => p.request?.ifRange)).toEqual([null, '"abc"']);
+  });
+
+  test('引用符の無い ETag は If-Range に使わず、先頭から取り直す', async () => {
+    const body = bytesOf(1000);
+    const { connect, ports } = fakeConnect((_req, server) => {
+      server.send(head({ ok: true, status: 200, contentLength: body.length, etag: 'abc' }));
+      if (ports.length === 1) {
+        server.send({ type: 'chunk', data: b64(body.subarray(0, 400)) });
+        server.drop();
+        return;
+      }
+      server.send({ type: 'chunk', data: b64(body) });
+      server.send({ type: 'end', bytes: body.length });
+    });
+    const result = await fetchMediaViaPort(URL_, undefined, { connect });
+    expect(await blobBytes(result)).toEqual(body);
+    expect(ports.map((p) => [p.request?.offset, p.request?.ifRange])).toEqual([
+      [0, null],
+      [0, null],
+    ]);
   });
 
   test('weak ETag (W/) は If-Range に使えないので Last-Modified にフォールバックする (RFC 9110 §13.1.5)', async () => {
@@ -324,7 +360,9 @@ describe('fetchMediaViaPort', () => {
         return;
       }
       // 3 回目は "B" で 206 再開できる
-      server.send(head({ ok: true, status: 206, contentLength: 300, contentRange: `bytes 600-899/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"B"', contentLength: 300, contentRange: `bytes 600-899/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(600)) });
       server.send({ type: 'end', bytes: 300 });
     });
@@ -382,7 +420,7 @@ describe('fetchMediaViaPort', () => {
         server.drop();
         return;
       }
-      server.send(head({ ok: true, status: 206, contentRange: `bytes 400-499/${body.length}` })); // Content-Length 無し
+      server.send(head({ ok: true, status: 206, etag: '"v"', contentRange: `bytes 400-499/${body.length}` })); // Content-Length 無し
       server.send({ type: 'chunk', data: b64(body.subarray(400)) }); // 宣言 100 bytes に対し 600 bytes
       server.send({ type: 'end', bytes: 600 });
     });
@@ -401,7 +439,7 @@ describe('fetchMediaViaPort', () => {
         return;
       }
       // end (1000) が total (1000) 以上の不正な Content-Range
-      server.send(head({ ok: true, status: 206, contentRange: 'bytes 400-1000/1000' }));
+      server.send(head({ ok: true, status: 206, etag: '"v"', contentRange: 'bytes 400-1000/1000' }));
       server.send({ type: 'chunk', data: b64(body.subarray(400)) });
       server.send({ type: 'end', bytes: 600 });
     });
@@ -436,7 +474,7 @@ describe('fetchMediaViaPort', () => {
   test('初回応答が (要求していない) 部分 206 なら成功にしない', async () => {
     const body = bytesOf(4);
     const { connect } = fakeConnect((_req, server) => {
-      server.send(head({ ok: true, status: 206, contentLength: 2, contentRange: 'bytes 0-1/4' }));
+      server.send(head({ ok: true, status: 206, etag: '"v"', contentLength: 2, contentRange: 'bytes 0-1/4' }));
       server.send({ type: 'chunk', data: b64(body.subarray(0, 2)) });
       server.send({ type: 'end', bytes: 2 });
     });
@@ -456,7 +494,9 @@ describe('fetchMediaViaPort', () => {
         server.drop();
         return;
       }
-      server.send(head({ ok: true, status: 206, contentLength: 300, contentRange: `bytes 200-499/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"v"', contentLength: 300, contentRange: `bytes 200-499/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(200)) });
       server.send({ type: 'end', bytes: 300 });
     });
@@ -484,6 +524,7 @@ describe('fetchMediaViaPort', () => {
           head({
             ok: true,
             status: 206,
+            etag: '"v"',
             contentLength: body.length - req.offset,
             contentRange: `bytes ${req.offset}-999/${body.length}`,
           }),
@@ -556,6 +597,7 @@ describe('fetchMediaViaPort', () => {
           : head({
               ok: true,
               status: 206,
+              etag: '"v"',
               contentLength: rest.length,
               contentRange: `bytes ${req.offset}-999/1000`,
             }),
@@ -571,10 +613,10 @@ describe('fetchMediaViaPort', () => {
   });
 
   test.each<[string, Parameters<typeof head>[0]]>([
-    ['全体長が初回の Content-Length と違う', { ok: true, status: 206, contentRange: 'bytes 400-899/900' }],
+    ['全体長が初回の Content-Length と違う', { ok: true, status: 206, etag: '"v"', contentRange: 'bytes 400-899/900' }],
     [
       'Content-Encoding が付いた',
-      { ok: true, status: 206, contentRange: 'bytes 400-999/1000', contentEncoding: 'gzip' },
+      { ok: true, status: 206, etag: '"v"', contentRange: 'bytes 400-999/1000', contentEncoding: 'gzip' },
     ],
   ])('%s 206 は、別の表現かもしれないので続きとして受け取らない。', async (_name, resumed) => {
     const first = bytesOf(1000);
@@ -642,7 +684,9 @@ describe('fetchMediaViaPort', () => {
         server.send({ type: 'error', error: 'body read failed' });
         return;
       }
-      server.send(head({ ok: true, status: 206, contentLength: 300, contentRange: `bytes 200-499/${body.length}` }));
+      server.send(
+        head({ ok: true, status: 206, etag: '"v"', contentLength: 300, contentRange: `bytes 200-499/${body.length}` }),
+      );
       server.send({ type: 'chunk', data: b64(body.subarray(200)) });
       server.send({ type: 'end', bytes: 300 });
     });
