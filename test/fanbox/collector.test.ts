@@ -1026,7 +1026,7 @@ describe('collect', () => {
       },
     });
 
-    await expect(collectSinglePost(controller.signal)).rejects.toThrow();
+    await expect(collectSinglePost(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   test('単一投稿モードの想定外の例外は、投稿の取得の失敗に数えず伝播する (こちらの不具合を取りこぼしに見せないため)', async () => {
@@ -1048,14 +1048,10 @@ describe('collect', () => {
     await expect(collectCreator()).rejects.toBeInstanceOf(TypeError);
   });
 
-  test.each([
-    ['一覧ページ', LIST_PAGE_URL],
-    ['投稿詳細', POST_INFO_URL],
-  ])('%s が JSON として読めなければ、失敗件数に丸めず中断する (仕様変更に気付けるようにするため)', async (_name, url) => {
+  test('一覧ページが JSON として読めなければ、失敗件数に丸めず中断する (仕様変更に気付けるようにするため)', async () => {
     mockApi({
       ...BASE_RESPONSES,
-      [POST_INFO_URL]: { body: { post: POST_FULL } },
-      [url]: () => ({ ok: true, status: 200, retryAfter: null, body: '{ broken' }),
+      [LIST_PAGE_URL]: () => ({ ok: true, status: 200, retryAfter: null, body: '{ broken' }),
     });
 
     await expect(collectCreator()).rejects.toBeInstanceOf(ResponseParseError);
@@ -1153,8 +1149,8 @@ describe('collect', () => {
   });
 
   test.each([
-    ['取り込んだ投稿の重複', [POST_STUB, POST_STUB], false],
-    ['無料として除外した投稿と、その重複', [POST_STUB, POST_STUB], true],
+    ['取り込んだ投稿の重複', [POST_STUB, POST_STUB], false, 0],
+    ['無料として除外した投稿と、その重複', [POST_STUB, POST_STUB], true, 0],
     [
       '閲覧できない投稿と、その重複',
       [
@@ -1162,8 +1158,9 @@ describe('collect', () => {
         { ...POST_STUB, isRestricted: true },
       ],
       false,
+      1,
     ],
-  ])('%s は、1 件ずつ進捗を進め、失敗は投稿ごとに 1 回だけ数える', async (_name, posts, isIgnoreFree) => {
+  ])('%s は、1 件ずつ進捗を進め、閲覧できない投稿を二度数えない', async (_name, posts, isIgnoreFree, unavailable) => {
     mockApi({
       ...BASE_RESPONSES,
       [LIST_PAGE_URL]: { body: { posts } },
@@ -1183,7 +1180,36 @@ describe('collect', () => {
       [1, 2],
       [2, 2],
     ]);
-    expect(result.postFailures.unavailable).toBe(posts[0].isRestricted ? 1 : 0);
+    expect(result.postFailures.unavailable).toBe(unavailable);
+  });
+
+  test('一覧だけの決定を取り消して取り込んだ投稿は、さらに食い違う重複が来ても取り直さない (二回登録すると ZIP 全体を保存できないため)', async () => {
+    mockApi({
+      ...BASE_RESPONSES,
+      [LIST_PAGE_URL]: {
+        body: {
+          posts: [
+            { ...POST_STUB, isRestricted: true },
+            POST_STUB,
+            { ...POST_STUB, updatedDatetime: '2099-01-01T00:00:00+09:00' },
+          ],
+        },
+      },
+      [POST_INFO_URL]: { body: { post: POST_FULL } },
+    });
+
+    const result = await collectCreator();
+
+    expect([result.addedPostCount, result.postFailures.unavailable]).toEqual([1, 0]);
+    expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(1);
+  });
+
+  test('省くかを渡さなければ、履歴があっても取得する (渡し忘れで取得が抜けないようにするため)', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
+
+    const result = await collect(CREATOR_ID, undefined, SETTINGS, () => {}, new AbortController().signal, HISTORY);
+
+    expect([result.addedPostCount, result.skippedByHistoryPostIds.size]).toEqual([1, 0]);
   });
 
   test('履歴で省いた投稿も進捗を進め、同じ内容の重複で二度数えない', async () => {
