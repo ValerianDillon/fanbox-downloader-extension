@@ -349,6 +349,54 @@ test('ZIP の書き込みに失敗したら空の保存先を消し、理由と�
   }
 });
 
+test('チェックを切り替えても、フォーカスと、開いたファイル構成と、件数の表示を保つ (Issue #114)', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'keep-focus');
+  const { context, page, overlay, userDataDir, unexpectedRequests } = session;
+
+  try {
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'review' });
+
+    const row = (title: string) => overlay.locator('.review-post-list > li', { hasText: title });
+    const pdf = overlay.locator('.review-chip', { hasText: '.pdf' });
+    await row('リンゴ').locator('summary').click();
+    await expect(row('リンゴ').locator('details')).toHaveAttribute('open');
+
+    for (const box of [
+      row('バナナ').locator('input[type="checkbox"]'),
+      pdf.locator('input[type="checkbox"]'),
+      overlay.locator('#review-body'),
+      overlay.locator('#review-cover'),
+    ]) {
+      await box.focus();
+      const before = await box.isChecked();
+      await page.keyboard.press('Space');
+      await expect(box).toBeChecked({ checked: !before });
+      await expect(box).toBeFocused();
+      await expect(row('リンゴ').locator('details')).toHaveAttribute('open');
+      await page.keyboard.press('Space');
+      await expect(box).toBeChecked({ checked: before });
+    }
+
+    // 絞り込みで一度外れた行も、外れている間の選択の変更を反映して、開いたまま戻る
+    const search = overlay.locator('.review-search');
+    await search.fill('バナナ');
+    await expect(row('リンゴ')).toHaveCount(0);
+    await overlay.getByRole('button', { name: '全解除' }).click();
+    await search.fill('');
+    await expect(row('リンゴ').locator('input[type="checkbox"]')).not.toBeChecked();
+    await expect(row('リンゴ').locator('details')).toHaveAttribute('open');
+    await expect(pdf).toContainText('(0)');
+    await expect(pdf.locator('input[type="checkbox"]')).toBeDisabled();
+
+    expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
+  } finally {
+    await context.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 /**
  * Issue #76: 投稿の選択を絞り込みの結果だけに置き換える操作と、元の投稿を開くリンク。
  *

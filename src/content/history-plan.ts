@@ -1,5 +1,12 @@
 import { assetKeyToString, type DownloadUtils, type PostSummary } from 'download-helper/download-helper';
-import { type CreatorHistory, findSavedPost, type SavedPost, savedPostOf } from '../history-record';
+import {
+  type CatalogPost,
+  type CreatorHistory,
+  findSavedPost,
+  type SavedPost,
+  type SavedPostRecord,
+  savedPostOf,
+} from '../history-record';
 import { ARCHIVE_FORMAT_VERSION, createPostIdArchivePathAllocator, type FrozenArchiveNames } from './archive-path';
 
 /**
@@ -112,9 +119,24 @@ export type SavedContentSelection = {
   readonly includeBody: boolean;
 };
 
-/** 現在のコンテンツ条件で残る対象を、この投稿の同じ世代ですべて保存済みか判定する。 */
-export function isPostSavedForSelection(
+/**
+ * 現在のコンテンツ条件で残る対象を、投稿の同じ世代ですべて保存済みか判定する関数を作る。
+ *
+ * 履歴の配列を判定のたびに探すと、一覧の全投稿を判定する時間が投稿数の 2 乗で増えるので、
+ * postId で引く表をここで 1 度だけ作る。
+ */
+export function createSavedPostCheck(
   history: CreatorHistory | null,
+): (post: PostSummary, listedUpdatedDatetime: string | null, selection: SavedContentSelection) => boolean {
+  const catalogs = new Map(history?.catalog.map((item) => [item.postId, item]));
+  const records = new Map(history?.saved.map((item) => [item.postId, item]));
+  return (post, listedUpdatedDatetime, selection) =>
+    isPostSaved(catalogs.get(post.postId), records.get(post.postId), post, listedUpdatedDatetime, selection);
+}
+
+function isPostSaved(
+  catalog: CatalogPost | undefined,
+  record: SavedPostRecord | undefined,
   post: PostSummary,
   listedUpdatedDatetime: string | null,
   selection: SavedContentSelection,
@@ -122,17 +144,11 @@ export function isPostSavedForSelection(
   const selectedFiles = post.files.filter((file) => selection.extensions.has(file.extension));
   const hasPayload =
     selection.includeBody || (selection.includeCover && post.cover !== undefined) || selectedFiles.length > 0;
-  if (!hasPayload || history === null || listedUpdatedDatetime === null) return false;
-  const catalog = history.catalog.find((item) => item.postId === post.postId);
+  if (!hasPayload || listedUpdatedDatetime === null) return false;
   if (catalog === undefined || !catalog.complete || catalog.updatedDatetime !== listedUpdatedDatetime) return false;
-  const saved = findSavedPost(history, post.postId);
-  if (
-    saved === undefined ||
-    saved.archiveFormatVersion !== ARCHIVE_FORMAT_VERSION ||
-    saved.revision !== listedUpdatedDatetime
-  ) {
-    return false;
-  }
+  if (record === undefined) return false;
+  const saved = savedPostOf(record);
+  if (saved.archiveFormatVersion !== ARCHIVE_FORMAT_VERSION || saved.revision !== listedUpdatedDatetime) return false;
   if (selection.includeBody && !saved.bodyWritten) return false;
   if (selection.includeCover && post.cover && !hasWrittenRecord(saved, 'cover', undefined)) return false;
   return selectedFiles.every((file) => hasWrittenRecord(saved, file.key.kind, file.key.assetId));

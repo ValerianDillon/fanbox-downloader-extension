@@ -5,8 +5,8 @@ import {
   acquireHistoryForCollect,
   buildFrozenArchiveNames,
   canSkipPostInfo,
+  createSavedPostCheck,
   historyForCollect,
-  isPostSavedForSelection,
   prepareHistoryPlan,
 } from '../src/content/history-plan';
 import type {
@@ -299,6 +299,11 @@ describe('post.info を省略できる条件', () => {
 });
 
 describe('現在のコンテンツ条件に対する保存済み判定', () => {
+  const isPostSavedForSelection = (
+    history: CreatorHistory | null,
+    ...args: Parameters<ReturnType<typeof createSavedPostCheck>>
+  ) => createSavedPostCheck(history)(...args);
+
   const post: PostSummary = {
     postId: 'p1',
     name: 'タイトル',

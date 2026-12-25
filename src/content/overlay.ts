@@ -23,12 +23,7 @@ import { ApiShapeError, type PageType, ResponseParseError } from './fanbox/api';
 import type { CollectorSettings, CollectResult, PostFailureCounts } from './fanbox/collector';
 import { collect, PostBodyInvalidError } from './fanbox/collector';
 import { applyCreatorHistory, readCreatorHistory, readCreatorHistoryForCollect, removeCreatorHistory } from './history';
-import {
-  acquireHistoryForCollect,
-  historyForCollect,
-  isPostSavedForSelection,
-  prepareHistoryPlan,
-} from './history-plan';
+import { acquireHistoryForCollect, createSavedPostCheck, historyForCollect, prepareHistoryPlan } from './history-plan';
 import { buildObservationUpdate, buildSaveUpdate } from './history-update';
 import css from './overlay.css' with { type: 'text' };
 import { PanelFrame } from './panel-frame';
@@ -43,6 +38,7 @@ import {
   filterPosts,
   formatByteSize,
   hasSelectedContent,
+  listExtensionOptions,
   type PostDateField,
   postPageUrl,
   type ReviewSelection,
@@ -444,12 +440,22 @@ type PreparedDownload = {
  * 収集結果 (`result`) は確定後も保持する。完了画面は収集フェーズの失敗件数も併記するため、
  * ZIP フェーズが終わった時点でも必要になる。
  */
+/** 投稿の一覧の 1 行のうち、選択の変更で書き換える要素 */
+type PostRow = {
+  readonly item: HTMLLIElement;
+  readonly box: HTMLInputElement;
+  readonly meta: HTMLSpanElement;
+};
+
 type ReviewContext = {
   readonly creatorId: string;
   readonly result: CollectResult;
   readonly posts: PostSummary[];
   readonly selection: ReviewSelection;
-  readonly history: CreatorHistory | null;
+  /** 前回保存済みかの判定。`history-plan.ts` の `createSavedPostCheck` が作る */
+  readonly isSaved: ReturnType<typeof createSavedPostCheck>;
+  /** 描画した投稿の行。選択の変更では作り直さず、フォーカスと、行の開閉の状態を保つ */
+  readonly postRows: Map<PostSummary, PostRow>;
   readonly mediaConcurrency: number;
   /** この収集結果を作った実行の診断ログ。ZIP の実行の記録に、元の実行として残す */
   readonly sourceRun: DiagRun;
@@ -1135,6 +1141,7 @@ export class OverlayController {
     btnRow.appendChild(cancelBtn);
     this.panelEl.appendChild(btnRow);
 
+    this.renderPostList();
     // 初期選択に対する導出もここから始める。ハンドラが読むだけで済む状態を最初から作る
     this.onSelectionChanged();
   }
@@ -1193,6 +1200,28 @@ export class OverlayController {
     const list = document.createElement('div');
     list.className = 'review-chip-list';
     list.id = 'review-extension-list';
+    // 項目は全投稿の拡張子から決まり、選択では増減しない。件数と可否は renderContentOptions が書く
+    const extensions = listExtensionOptions(ctx.posts);
+    for (const { extension } of extensions) {
+      const label = document.createElement('label');
+      label.className = 'review-chip';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.addEventListener('change', () => {
+        if (box.checked) ctx.selection.extensions.add(extension);
+        else ctx.selection.extensions.delete(extension);
+        this.onSelectionChanged();
+      });
+      label.appendChild(box);
+      label.appendChild(document.createElement('span'));
+      list.appendChild(label);
+    }
+    if (extensions.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'progress-text';
+      empty.textContent = '添付を持つ投稿がありません';
+      list.appendChild(empty);
+    }
     section.appendChild(list);
 
     return section;
@@ -1221,35 +1250,16 @@ export class OverlayController {
       'カバー画像',
     );
 
-    const list = this.shadowRoot.getElementById('review-extension-list');
-    if (!list) return;
-    list.innerHTML = '';
-    for (const option of availability.extensions) {
-      const label = document.createElement('label');
-      label.className = 'review-chip';
-      if (option.fileCount === 0) label.classList.add('is-disabled');
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.disabled = option.fileCount === 0;
-      box.checked = option.fileCount > 0 && ctx.selection.extensions.has(option.extension);
-      box.addEventListener('change', () => {
-        if (box.checked) ctx.selection.extensions.add(option.extension);
-        else ctx.selection.extensions.delete(option.extension);
-        this.onSelectionChanged();
-      });
-      label.appendChild(box);
-      label.appendChild(
-        document.createTextNode(
-          ` ${option.extension === '' ? NO_EXTENSION_LABEL : option.extension} (${option.fileCount})`,
-        ),
-      );
-      list.appendChild(label);
-    }
-    if (availability.extensions.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'progress-text';
-      empty.textContent = '添付を持つ投稿がありません';
-      list.appendChild(empty);
+    const labels = this.shadowRoot.querySelectorAll('#review-extension-list > label');
+    for (const [index, { extension, fileCount }] of availability.extensions.entries()) {
+      const label = labels[index];
+      const box = label.querySelector('input');
+      const text = label.querySelector('span');
+      if (!box || !text) continue;
+      label.classList.toggle('is-disabled', fileCount === 0);
+      box.disabled = fileCount === 0;
+      box.checked = fileCount > 0 && ctx.selection.extensions.has(extension);
+      text.textContent = ` ${extension === '' ? NO_EXTENSION_LABEL : extension} (${fileCount})`;
     }
   }
 
@@ -1381,7 +1391,11 @@ export class OverlayController {
     return button;
   }
 
-  /** 投稿一覧を描き直す。CSS のスクロール領域内に一致投稿をすべて描画する。 */
+  /**
+   * 絞り込みに一致した投稿の行をすべて並べる。CSS のスクロール領域内に収める。
+   *
+   * 行の要素は使い回す。作り直すと、開いた「ファイル構成を表示」が絞り込みのたびに閉じる。
+   */
   private renderPostList() {
     const ctx = this.review;
     const list = this.shadowRoot.getElementById('review-list');
@@ -1389,81 +1403,13 @@ export class OverlayController {
     if (!ctx || !list) return;
 
     const matched = this.filteredReviewPosts(ctx);
-    list.innerHTML = '';
-    for (const post of matched) {
-      const item = document.createElement('li');
-      const available = hasSelectedContent(post, ctx.selection);
-      const saved = isPostSavedForSelection(
-        ctx.history,
-        post,
-        ctx.result.listedRevisions.get(post.postId) ?? null,
-        ctx.selection,
-      );
-      if (!available) item.classList.add('is-disabled');
-      if (saved) item.classList.add('is-saved');
-      const label = document.createElement('label');
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.disabled = !available;
-      box.checked = available && ctx.selection.postIds.has(post.postId);
-      box.addEventListener('change', () => {
-        if (box.checked) {
-          ctx.selection.postIds.add(post.postId);
-        } else {
-          ctx.selection.postIds.delete(post.postId);
-        }
-        this.onSelectionChanged();
-      });
-      label.appendChild(box);
-      const title = document.createElement('span');
-      title.className = 'review-post-title';
-      const url = postPageUrl(ctx.creatorId, post.postId);
-      if (url === null) {
-        title.textContent = post.name;
-      } else {
-        // label の中のリンクは、クリックしても label の動作 (チェックの切り替え) を起こさない (HTML 仕様の
-        // interactive content の扱い)。そのため stopPropagation や label の外への移動は要らない。
-        // span で包むのは、行の余白まで広がる要素をリンクにすると、余白のクリックでも投稿が開くためである
-        const link = document.createElement('a');
-        link.href = url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        // 題名が空だとリンクの幅が 0 になり、押せない
-        link.textContent = post.name || '(無題)';
-        title.appendChild(link);
-      }
-      label.appendChild(title);
-      const meta = document.createElement('span');
-      meta.className = 'review-post-meta';
-      const savedText = saved ? '前回保存済み / ' : '';
-      const published = post.publishedDatetime ? ` / 公開 ${post.publishedDatetime.slice(0, 10)}` : '';
-      const updated = post.updatedDatetime ? ` / 更新 ${post.updatedDatetime.slice(0, 10)}` : '';
-      meta.textContent = `${savedText}#${post.postId} / 添付 ${post.files.length} 件${post.cover ? ' / カバーあり' : ''}${published}${updated}`;
-      label.appendChild(meta);
-      item.appendChild(label);
-
-      const details = document.createElement('details');
-      const summary = document.createElement('summary');
-      summary.textContent = 'ファイル構成を表示';
-      details.appendChild(summary);
-      const files = document.createElement('ul');
-      const body = document.createElement('li');
-      body.textContent = '投稿本文 → index.html';
-      files.appendChild(body);
-      if (post.cover)
-        files.appendChild(this.buildAssetDetail('カバー', post.cover.name, post.cover.extension, post.cover.metadata));
-      for (const file of post.files) {
-        files.appendChild(
-          this.buildAssetDetail(file.key.kind === 'image' ? '画像' : '添付', file.name, file.extension, file.metadata),
-        );
-      }
-      const metadata = document.createElement('li');
-      metadata.textContent = '投稿メタデータ → post.json';
-      files.appendChild(metadata);
-      details.appendChild(files);
-      item.appendChild(details);
-      list.appendChild(item);
-    }
+    const rows = matched.map((post) => {
+      const row = ctx.postRows.get(post) ?? this.buildPostRow(ctx, post);
+      ctx.postRows.set(post, row);
+      this.refreshPostRow(ctx, post, row);
+      return row.item;
+    });
+    list.replaceChildren(...rows);
     if (range) range.textContent = describeRenderedRange(matched.length, matched.length);
 
     const hasQuery = ctx.query.trim() !== '' || ctx.dateFrom !== '' || ctx.dateTo !== '';
@@ -1472,6 +1418,81 @@ export class OverlayController {
       // 検索語が無いときは「検索結果」が全件と同義になり、全選択 / 全解除と区別が付かない
       if (button) button.disabled = !hasQuery;
     }
+  }
+
+  /** 投稿の行を組み立てる。選択で変わる部分は refreshPostRow が書く */
+  private buildPostRow(ctx: ReviewContext, post: PostSummary): PostRow {
+    const item = document.createElement('li');
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.addEventListener('change', () => {
+      if (box.checked) {
+        ctx.selection.postIds.add(post.postId);
+      } else {
+        ctx.selection.postIds.delete(post.postId);
+      }
+      this.onSelectionChanged();
+    });
+    label.appendChild(box);
+    const title = document.createElement('span');
+    title.className = 'review-post-title';
+    const url = postPageUrl(ctx.creatorId, post.postId);
+    if (url === null) {
+      title.textContent = post.name;
+    } else {
+      // label の中のリンクは、クリックしても label の動作 (チェックの切り替え) を起こさない (HTML 仕様の
+      // interactive content の扱い)。そのため stopPropagation や label の外への移動は要らない。
+      // span で包むのは、行の余白まで広がる要素をリンクにすると、余白のクリックでも投稿が開くためである
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      // 題名が空だとリンクの幅が 0 になり、押せない
+      link.textContent = post.name || '(無題)';
+      title.appendChild(link);
+    }
+    label.appendChild(title);
+    const meta = document.createElement('span');
+    meta.className = 'review-post-meta';
+    label.appendChild(meta);
+    item.appendChild(label);
+
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'ファイル構成を表示';
+    details.appendChild(summary);
+    const files = document.createElement('ul');
+    const body = document.createElement('li');
+    body.textContent = '投稿本文 → index.html';
+    files.appendChild(body);
+    if (post.cover)
+      files.appendChild(this.buildAssetDetail('カバー', post.cover.name, post.cover.extension, post.cover.metadata));
+    for (const file of post.files) {
+      files.appendChild(
+        this.buildAssetDetail(file.key.kind === 'image' ? '画像' : '添付', file.name, file.extension, file.metadata),
+      );
+    }
+    const metadata = document.createElement('li');
+    metadata.textContent = '投稿メタデータ → post.json';
+    files.appendChild(metadata);
+    details.appendChild(files);
+    item.appendChild(details);
+    return { item, box, meta };
+  }
+
+  /** 投稿の行のチェック、可否、前回保存済みの表示を、現在の選択に合わせる */
+  private refreshPostRow(ctx: ReviewContext, post: PostSummary, { item, box, meta }: PostRow) {
+    const available = hasSelectedContent(post, ctx.selection);
+    const saved = ctx.isSaved(post, ctx.result.listedRevisions.get(post.postId) ?? null, ctx.selection);
+    item.classList.toggle('is-disabled', !available);
+    item.classList.toggle('is-saved', saved);
+    box.disabled = !available;
+    box.checked = available && ctx.selection.postIds.has(post.postId);
+    const savedText = saved ? '前回保存済み / ' : '';
+    const published = post.publishedDatetime ? ` / 公開 ${post.publishedDatetime.slice(0, 10)}` : '';
+    const updated = post.updatedDatetime ? ` / 更新 ${post.updatedDatetime.slice(0, 10)}` : '';
+    meta.textContent = `${savedText}#${post.postId} / 添付 ${post.files.length} 件${post.cover ? ' / カバーあり' : ''}${published}${updated}`;
   }
 
   private buildAssetDetail(
@@ -1506,7 +1527,11 @@ export class OverlayController {
       this.prepareProjection(ctx);
     }, PROJECTION_DEBOUNCE_MS);
     this.renderContentOptions();
-    this.renderPostList();
+    // 絞り込みから外れている行は、次に並べるときに renderPostList が合わせる
+    for (const post of this.filteredReviewPosts(ctx)) {
+      const row = ctx.postRows.get(post);
+      if (row) this.refreshPostRow(ctx, post, row);
+    }
     this.refreshReviewSummary();
   }
 
@@ -1861,11 +1886,10 @@ export class OverlayController {
   ) {
     const posts = result.downloadObject.listPosts();
     const selectAll = createInitialSelection(posts);
+    const isSaved = createSavedPostCheck(result.historyUsed);
     const savedPostIds = new Set(
       posts
-        .filter((post) =>
-          isPostSavedForSelection(result.historyUsed, post, result.listedRevisions.get(post.postId) ?? null, selectAll),
-        )
+        .filter((post) => isSaved(post, result.listedRevisions.get(post.postId) ?? null, selectAll))
         .map((post) => post.postId),
     );
     this.review = {
@@ -1873,7 +1897,8 @@ export class OverlayController {
       result,
       posts,
       selection: createInitialSelection(posts, includePreviouslySaved ? new Set() : savedPostIds),
-      history: result.historyUsed,
+      isSaved,
+      postRows: new Map(),
       mediaConcurrency: Math.max(1, Math.min(MAX_MEDIA_CONCURRENCY, Math.trunc(mediaConcurrency) || 1)),
       sourceRun,
       query: '',
