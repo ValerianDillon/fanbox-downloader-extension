@@ -78,6 +78,15 @@ function makeScan(scannedAt = 300, failedPageCount = 0): ScanRecord {
   };
 }
 
+/** 途中で打ち切った走査 */
+const STOPPED_SCAN: ScanRecord = {
+  completedFullScan: false,
+  failedPageCount: 1,
+  stoppedReason: 'rate-limit-exhausted',
+  limited: false,
+  scannedAt: 300,
+};
+
 function makeUpdate(overrides: Partial<CreatorHistoryUpdate> = {}): CreatorHistoryUpdate {
   return { creatorId: 'creator-1', at: 100, ...overrides };
 }
@@ -694,12 +703,18 @@ describe('履歴のマージ', () => {
     const update = makeUpdate({ catalog: [makeCatalogPost('post-1'), makeCatalogPost('post-1')] });
 
     expect(() => mergeCreatorHistory(null, update)).toThrow(/同じ postId のカタログが複数あります/);
+    expect(() =>
+      mergeCreatorHistory(null, makeUpdate({ saved: [makeSavedPost('post-1'), makeSavedPost('post-1')] })),
+    ).toThrow(/同じ postId の保存実績が複数あります/);
   });
 
   test('同じアセットが二度現れる差分は例外にする (適用回数で残るアセットが変わる曖昧な入力を受け取らないため)。', () => {
     const post = makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written'), makeSavedAsset('asset-1', 'failed')]);
 
     expect(() => mergeCreatorHistory(null, makeUpdate({ saved: [post] }))).toThrow(/同じアセットが複数あります/);
+
+    const observed = makeCatalogPost('post-1', [makeHistoryAsset('asset-1'), makeHistoryAsset('asset-1', 32)]);
+    expect(() => mergeCreatorHistory(null, makeUpdate({ catalog: [observed] }))).toThrow(/同じアセットが複数あります/);
   });
 
   test('入力を深く凍結してもマージでき元の catalog と saved が変わらない (共有された履歴を破壊せず安全に再利用するため)。', () => {
@@ -885,6 +900,58 @@ function patchGeneration(
     return { ...post, generations: [patch(first), ...rest] };
   });
   return { ...value, saved };
+}
+
+/** 空文字を受け付ける項目 */
+const EMPTY_ALLOWED_KEYS = new Set(['title', 'publishedDatetime', 'originalName', 'extension']);
+
+/** null を受け付ける項目。取得できなかった日時と、起きなかった打ち切りを表す */
+const NULLABLE_KEYS = ['updatedDatetime', 'publishedDatetime', 'revision', 'stoppedReason'];
+
+/** 項目の型を変えた値 */
+function wrongTypes(key: string, value: unknown): unknown[] {
+  if (typeof value === 'string') return EMPTY_ALLOWED_KEYS.has(key) ? [1, null] : [1, null, ''];
+  if (typeof value === 'number') return [String(value), null, -1, 0.5];
+  if (typeof value === 'boolean') return [String(value), null];
+  if (value === null) return [1];
+  return ['x', null];
+}
+
+/**
+ * 値の中の項目を 1 つだけ壊した値を、すべての項目について作る。
+ *
+ * 項目の名前を並べずに値からたどる。省略できる項目は、渡した値に入っているものだけが対象になる。
+ * @param optional 消しても読める項目
+ * @param nullable null にしても読める項目
+ */
+function corruptOneField(
+  value: unknown,
+  { optional, nullable }: { optional: readonly string[]; nullable: readonly string[] },
+): { what: string; value: unknown }[] {
+  if (Array.isArray(value)) {
+    const replaceAt = (index: number, item: unknown) => value.map((old, i) => (i === index ? item : old));
+    return value.flatMap((item, index) => [
+      { what: `[${index}] を null にする`, value: replaceAt(index, null) },
+      ...corruptOneField(item, { optional, nullable }).map((inner) => ({
+        what: `[${index}].${inner.what}`,
+        value: replaceAt(index, inner.value),
+      })),
+    ]);
+  }
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value).flatMap(([key, child]) => {
+    const { [key]: _removed, ...rest } = value as Record<string, unknown>;
+    return [
+      ...(optional.includes(key) ? [] : [{ what: `${key} を消す`, value: rest }]),
+      ...wrongTypes(key, child)
+        .filter((wrong) => wrong !== null || !nullable.includes(key))
+        .map((wrong) => ({ what: `${key} を ${JSON.stringify(wrong)} にする`, value: { ...value, [key]: wrong } })),
+      ...corruptOneField(child, { optional, nullable }).map((inner) => ({
+        what: `${key}.${inner.what}`,
+        value: { ...value, [key]: inner.value },
+      })),
+    ];
+  });
 }
 
 function firstAsset(generation: Record<string, unknown>): Record<string, unknown> {
@@ -1283,16 +1350,65 @@ describe('履歴レコードの復号', () => {
 
   test('同じ postId が二度入っているレコードは null を返す (適用回数で結果が変わる履歴を読み込まないため)。', () => {
     const history = makeRichHistory();
-    const value = { ...history, catalog: [history.catalog[0], history.catalog[0]] };
+
+    expect(
+      decodeCreatorHistory({ ...history, catalog: [history.catalog[0], history.catalog[0]] }, 'creator-1'),
+    ).toBeNull();
+    // ディレクトリ名まで同じだと、重複の検査が無くても、後の名前の衝突の検査が拒否する
+    const [post] = history.saved;
+    const renamed = { ...post, generations: [{ ...post.generations[0], archiveDirectory: 'post-1-renamed' }] };
+    expect(decodeCreatorHistory({ ...history, saved: [renamed] }, 'creator-1')).not.toBeNull();
+    expect(decodeCreatorHistory({ ...history, saved: [post, renamed] }, 'creator-1')).toBeNull();
+  });
+
+  test('同じアセットが二度入っているカタログのレコードは null を返す (どちらの内容が正しいか決められないため)。', () => {
+    const history = makeRichHistory();
+    const [post] = history.catalog;
+    const value = { ...history, catalog: [{ ...post, assets: [post.assets[0], post.assets[0]] }] };
 
     expect(decodeCreatorHistory(value, 'creator-1')).toBeNull();
+  });
+
+  test('どの項目が 1 つ壊れていても履歴全体を null にする (部分的に信じて、保存していない対象を保存済みにしないため)。', () => {
+    const [record] = storedRichHistory(2).saved;
+    const retained = {
+      ...makeSavedAsset('asset-2', 'written', 50),
+      archiveFormatVersion: 1,
+    };
+    const generations = record.generations as Record<string, unknown>[];
+    // 保存済みの判定に使われない古い世代も持たせ、その項目も壊す
+    const older = { ...generations[0], revision: 'revision-0', savedAt: 50 };
+    const current = {
+      ...storedRichHistory(2),
+      saved: [{ ...record, generations: [...generations, older], retainedNames: [retained] }],
+    };
+    const legacy = storedRichHistory(1);
+    // 保存形式 1 の bodyWritten の欠落は、本文を保存済みとして移行する
+    const cases = [
+      { base: current, optional: ['size'] },
+      // 完走した走査では、件数の型が違っても完走との矛盾で拒否される
+      { base: { ...current, scan: STOPPED_SCAN }, optional: ['size'] },
+      { base: legacy, optional: ['size', 'bodyWritten'] },
+    ];
+
+    for (const { base, optional } of cases) {
+      expect(decodeCreatorHistory(base, 'creator-1')).not.toBeNull();
+      const corrupted = corruptOneField(base, { optional, nullable: [...NULLABLE_KEYS, 'scan'] });
+      // 対象が減ったまま通らないよう、末端の項目まで壊していることも確認する
+      expect(corrupted.some(({ what }) => /^saved\..*assets\.\[0\]\.outcome を消す$/.test(what))).toBe(true);
+      const readable = corrupted
+        .filter(({ value }) => decodeCreatorHistory(value, 'creator-1') !== null)
+        .map(({ what }) => what);
+      expect(readable).toEqual([]);
+    }
   });
 
   test('同じアセットが二度入っている保存実績のレコードは null を返す (どちらの結果が有効か決められない履歴を信じないため)。', () => {
     for (const format of [1, 2] as const) {
       const value = patchGeneration(storedRichHistory(format), (generation) => ({
         ...generation,
-        assets: [firstAsset(generation), firstAsset(generation)],
+        // 名前まで同じだと、重複の検査が無くても、後の名前の衝突の検査が拒否する
+        assets: [firstAsset(generation), { ...firstAsset(generation), archiveName: 'renamed.png', outcome: 'failed' }],
       }));
       expect({ format, decoded: decodeCreatorHistory(value, 'creator-1') }).toEqual({ format, decoded: null });
     }
@@ -1418,8 +1534,47 @@ describe('差分とメッセージの復号', () => {
     expect(decodeHistoryMessage({ type: 'historyRemove', creatorId: '' })).toBeNull();
   });
 
+  test('オブジェクトでない値は、例外にせず null を返す。', () => {
+    for (const value of [null, undefined, 'x', []]) {
+      expect(decodeCreatorHistory(value, 'creator-1')).toBeNull();
+      expect(decodeHistoryMessage(value)).toBeNull();
+    }
+  });
+
   test('未知の type のメッセージは復号できない (履歴と無関係なメッセージで storage を触らないため)。', () => {
     expect(decodeHistoryMessage({ type: 'fetchApi', url: 'https://example.com' })).toBeNull();
+  });
+
+  test.each(['historyRead', 'historyRemove'] as const)('%s は creatorId だけを受け取る。', (type) => {
+    expect(decodeHistoryMessage({ type, creatorId: 'creator-1', extra: 1 })).toEqual({ type, creatorId: 'creator-1' });
+    for (const creatorId of [undefined, '', 1]) expect(decodeHistoryMessage({ type, creatorId })).toBeNull();
+  });
+
+  test('カタログ、保存実績、走査実績は、無い差分も受け付ける (観測と保存を別の差分で送るため)。', () => {
+    expect(decodeCreatorHistoryUpdate({ creatorId: 'creator-1', at: 100 })).toEqual({
+      creatorId: 'creator-1',
+      at: 100,
+    });
+  });
+
+  test('どの項目が 1 つ壊れていても差分全体を受け付けない (書き込みは成功したのに次の読み出しで履歴ごと捨てないため)。', () => {
+    const message = {
+      type: 'historyApply',
+      update: makeUpdate({
+        catalog: [makeCatalogPost('post-1', [makeHistoryAsset('asset-1', 32)])],
+        saved: [makeSavedPost('post-1', [makeSavedAsset('asset-1', 'written')])],
+        scan: STOPPED_SCAN,
+      }),
+    };
+
+    expect(decodeHistoryMessage(message)).not.toBeNull();
+    const corrupted = corruptOneField(message, {
+      optional: ['size', 'catalog', 'saved', 'scan'],
+      nullable: NULLABLE_KEYS,
+    });
+    expect(corrupted.map(({ what }) => what)).toContain('update.saved.[0].assets.[0].outcome を消す');
+    const readable = corrupted.filter(({ value }) => decodeHistoryMessage(value) !== null).map(({ what }) => what);
+    expect(readable).toEqual([]);
   });
 
   test('catalog の要素が壊れている差分は復号できない (壊れた値を書き込んで次の読み出しで履歴ごと捨てないため)。', () => {
@@ -1453,7 +1608,9 @@ describe('差分とメッセージの復号', () => {
       assets: [{ ...makeSavedAsset('asset-1', 'written'), outcome: 'name-only' }],
     };
 
-    for (const [kind, post] of Object.entries({ withoutBody, nameOnly })) {
+    const partlyNameOnly = { ...nameOnly, assets: [makeSavedAsset('asset-2', 'written'), ...nameOnly.assets] };
+
+    for (const [kind, post] of Object.entries({ withoutBody, nameOnly, partlyNameOnly })) {
       const update = { creatorId: 'creator-1', at: 100, saved: [post] };
       expect({ kind, decoded: decodeCreatorHistoryUpdate(update) }).toEqual({ kind, decoded: null });
     }

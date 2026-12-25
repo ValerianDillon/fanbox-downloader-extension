@@ -4,6 +4,7 @@ import {
   type CatalogPost,
   type CreatorHistory,
   type CreatorHistoryUpdate,
+  decodeCreatorHistory,
   type HistoryAsset,
   type HistoryAssetKind,
   MAX_SAVED_GENERATIONS,
@@ -404,6 +405,19 @@ function expectedWinner(inputs: readonly SavedGenerationUpdate[]): { key: string
 }
 
 describe('履歴のマージの性質', () => {
+  test('マージした履歴は、JSON にして保存し、復号しても同じ値に戻る (書き込んだ保存実績を次の読み出しで失わないため)。', () => {
+    fc.assert(
+      fc.property(
+        updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS, maxLength: LONG_SEQUENCE }),
+        ({ updates }) => {
+          const history = applyAll(updates);
+          expect(decodeCreatorHistory(JSON.parse(JSON.stringify(history)), CREATOR_ID)).toEqual(history);
+        },
+      ),
+      { numRuns: PROPERTY_RUNS },
+    );
+  });
+
   test('同じ差分を二度適用しても一度の結果と同じになる (service worker が応答前に止まって再送されても履歴が揺れないため)。', () => {
     fc.assert(
       fc.property(updateSequenceArb({ distinctTimes: false, generations: ALL_GENERATIONS }), ({ updates }) => {
