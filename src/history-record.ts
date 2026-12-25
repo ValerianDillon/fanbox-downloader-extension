@@ -634,7 +634,7 @@ export function findSavedPost(history: CreatorHistory, postId: string): SavedPos
  * 新しい観測を巻き戻す。
  *
  * 同じ時刻なら `complete` を両方が true のときだけ残す。同時刻に別の内容が観測されるのは
- * 想定していないが、そのときは `post.info` を取り直させる方が安全である。
+ * 想定していないが、そのときは「前回保存済み」と判定させない方が安全である。
  */
 function mergeCatalogPost(existing: CatalogPost, next: CatalogPost): CatalogPost {
   if (next.observedAt !== existing.observedAt) return next.observedAt > existing.observedAt ? next : existing;
@@ -643,8 +643,8 @@ function mergeCatalogPost(existing: CatalogPost, next: CatalogPost): CatalogPost
   if (catalogFingerprint(existing) === catalogFingerprint(next)) {
     return { ...next, complete: existing.complete && next.complete };
   }
-  // 同時刻に別の内容が観測されている。どちらが正しいか決められないので、`post.info` を
-  // 取り直させる。`complete` を両方の論理積にするだけでは足りない — 両方が complete でも
+  // 同時刻に別の内容が観測されている。どちらが正しいか決められないので、
+  // 「前回保存済み」と判定させない。`complete` を両方の論理積にするだけでは足りない — 両方が complete でも
   // アセットの構成が違えば、片方を採った時点で存在するアセットを見失う
   return { ...next, complete: false };
 }

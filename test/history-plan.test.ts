@@ -226,7 +226,7 @@ describe('履歴を使う収集の準備', () => {
 });
 
 describe('post.info を省略できる条件', () => {
-  test('四条件が揃えば省略する (これが Issue #56 で実際に API コストを減らす箇所)。', () => {
+  test('四条件が揃えば省略できると判定する。', () => {
     expect(canSkipPostInfo(makeHistory(), 'p1', REVISION)).toBe(true);
   });
 

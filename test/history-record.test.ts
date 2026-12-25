@@ -319,7 +319,7 @@ describe('履歴のマージ', () => {
     expect(result.catalog).toEqual([newer]);
   });
 
-  test('observedAt が同じで内容が食い違うカタログは complete を false にする (どちらが正しいか決められないなら post.info を取り直させるため)。', () => {
+  test('observedAt が同じで内容が食い違うカタログは complete を false にする (どちらが正しいか決められないなら前回保存済みと判定させないため)。', () => {
     const empty = makeCatalogPost('post-1', [], 100);
     const withAsset = makeCatalogPost('post-1', [makeHistoryAsset('asset-x')], 100);
     const forward = mergeCreatorHistory(

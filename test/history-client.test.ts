@@ -86,7 +86,7 @@ describe('コンテンツスクリプトの履歴クライアント', () => {
     await expect(readCreatorHistory('creator-1')).resolves.toBeNull();
   });
 
-  test('保存済みの正常なレコードを readCreatorHistory で読める (content script が差分判定の材料を取得するため)。', async () => {
+  test('保存済みの正常なレコードを readCreatorHistory で読める (設定画面に保存済みの件数を出すため)。', async () => {
     const history = mergeCreatorHistory(null, update);
     backing.set(historyKeyFor(update.creatorId), history);
 
