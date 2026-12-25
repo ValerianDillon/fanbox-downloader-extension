@@ -85,6 +85,58 @@ describe('投稿情報ファイル', () => {
     expect('history' in file).toBe(false);
   });
 
+  test('項目の型が違う外部ファイルを、どの項目でも拒否する (壊れた値のまま review や履歴の記録へ進ませないため)', () => {
+    const wrong: Record<string, readonly unknown[]> = {
+      schemaVersion: [2, null],
+      exportedAt: [1, null],
+      creatorId: [1, null],
+      collectedAt: [1.5, '1', null],
+      listedRevisions: [{}, null, ['p1'], [['p1']], [['p1', null, null]], [[1, null]], [['p1', 1]]],
+      postFailures: [null, [], 'x', { ...makeResult().postFailures, apiFailed: 0.5 }],
+      failedPageCount: [1.5, '1', null],
+      stoppedReason: ['other', null],
+      scannedCreator: [1, null],
+      completedFullScan: [1, null],
+      limited: [1, null],
+    };
+    const file = JSON.parse(JSON.stringify(createCollectionFile('creator', makeResult()))) as Record<string, unknown>;
+    // 項目を足したときに、ここへ足し忘れないようにする。collection は共有層の試験が受け持つ
+    expect(Object.keys(wrong).sort()).toEqual(
+      Object.keys(file)
+        .filter((key) => key !== 'kind' && key !== 'collection')
+        .sort(),
+    );
+
+    const utils = new DownloadUtils();
+    const accepted = Object.entries(wrong).flatMap(([key, values]) =>
+      values
+        .filter((broken) => {
+          try {
+            restoreCollectionFile({ ...file, [key]: broken }, utils, createPostIdArchivePathAllocator(utils), null);
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .map((broken) => `${key}: ${JSON.stringify(broken)}`),
+    );
+    expect(accepted).toEqual([]);
+  });
+
+  test('打ち切られていない収集と、更新日時の無い投稿も往復できる', () => {
+    const { stoppedReason: _stoppedReason, ...completed } = makeResult();
+    const file = createCollectionFile('creator', { ...completed, listedRevisions: new Map([['p1', null]]) });
+    const utils = new DownloadUtils();
+    const { result } = restoreCollectionFile(
+      JSON.parse(JSON.stringify(file)),
+      utils,
+      createPostIdArchivePathAllocator(utils),
+      null,
+    );
+    expect('stoppedReason' in result).toBe(false);
+    expect(result.listedRevisions).toEqual(new Map([['p1', null]]));
+  });
+
   test.each([
     ['kind', (value: Record<string, unknown>) => (value.kind = 'unknown')],
     ['creator mismatch', (value: Record<string, unknown>) => ((value.collection as { id: string }).id = 'other')],

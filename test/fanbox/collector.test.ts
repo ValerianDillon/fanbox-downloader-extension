@@ -901,6 +901,8 @@ describe('collect', () => {
     expect(postInfoCalls).toBe(0);
     expect(result.addedPostCount).toBe(0);
     expect(result.postFailures.unavailable).toBe(0);
+    // 混ざると、完了画面が「前回保存済みのため取得を省いた」と表示する
+    expect(result.skippedByHistoryPostIds.size).toBe(0);
     expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(0);
   });
 
@@ -1007,8 +1009,9 @@ describe('collect', () => {
       new AbortController().signal,
     );
 
-    expect([result.addedPostCount, progress]).toEqual([
+    expect([result.addedPostCount, result.failedPageCount, progress]).toEqual([
       1,
+      0,
       [
         [0, 1],
         [1, 1],

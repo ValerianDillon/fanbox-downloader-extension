@@ -229,6 +229,27 @@ describe('投稿内ファイル', () => {
     ).toThrow('数字連番が不正です');
   });
 
+  test.each([
+    ['投稿ディレクトリ名', { p1: '同名 [p1]', p2: '同名 [P1]' }, {}],
+    ['アセット名', {}, { 'image:a': '001.jpg', 'file:b': '001.JPG' }],
+  ])('大文字と小文字だけが違う凍結済みの%sを拒否する (展開したときに片方が失われるため)', (_name, directories, assets) => {
+    expect(() =>
+      createPostIdArchivePathAllocator(new DownloadUtils(), {
+        postDirectories: new Map(Object.entries(directories)),
+        assetNames: new Map([['p1', new Map(Object.entries(assets))]]),
+      }),
+    ).toThrow('重複しています');
+  });
+
+  test('パスの区切りを含む凍結済みのアセット名を拒否する (投稿ディレクトリの外に書かないため)', () => {
+    expect(() =>
+      createPostIdArchivePathAllocator(new DownloadUtils(), {
+        postDirectories: new Map(),
+        assetNames: new Map([['p1', new Map([['file:a', '001.a/../../b']])]]),
+      }),
+    ).toThrow('凍結済みのアセット名');
+  });
+
   test('凍結 Map を後から変更しても割り当ては変わらない', () => {
     const file = makeBodyFile({ kind: 'file', assetId: 'a1' }, '資料', '.zip');
     const perPost = new Map([[assetKeyToString(file.key), '007.zip']]);

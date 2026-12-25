@@ -2694,6 +2694,12 @@ describe('DownloadHelper.downloadZip', () => {
       expect(result.writtenFileCount).toBe(3); // cover x1 (post2) + file x2
       expect(result.failedFileCount).toBe(1);
       expect(result.aborted).toBe(false);
+      expect(result.assets.map((asset) => [asset.postIndex, asset.kind, asset.outcome])).toEqual([
+        [0, 'cover', 'failed'],
+        [0, 'file', 'written'],
+        [1, 'cover', 'written'],
+        [1, 'file', 'written'],
+      ]);
     });
 
     test('中断時: 打ち切られた投稿は completedPostCount に含めず、aborted は true になる', async () => {
