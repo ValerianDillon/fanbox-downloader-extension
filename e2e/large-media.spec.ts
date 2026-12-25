@@ -444,7 +444,8 @@ test.describe('Issue #22: 大きいファイルの分割転送', () => {
         .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
         .toMatchObject({ overlayState: 'downloading' });
       await expect.poll(() => readSwState(serviceWorker), { timeout: 30_000 }).toMatchObject({ activeStreams: 1 });
-      expect(slowRequests).toBe(1);
+      // service worker は fetch の前に activeStreams を増やすので、要求がまだ届いていないことがある
+      await expect.poll(() => slowRequests).toBe(1);
 
       // ZIP フェーズ (downloading 状態) の中断ボタンは「ここまでで終了」
       await overlay.getByRole('button', { name: 'ここまでで終了' }).click();
