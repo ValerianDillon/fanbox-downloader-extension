@@ -85,14 +85,15 @@ describe('投稿情報ファイル', () => {
     expect('history' in file).toBe(false);
   });
 
-  test('項目の型が違う外部ファイルを、どの項目でも拒否する (壊れた値のまま review や履歴の記録へ進ませないため)', () => {
+  test('項目の型が違う外部ファイルを、その項目を理由に拒否する (壊れた値のまま review や履歴の記録へ進ませないため)', () => {
+    const failures = makeResult().postFailures;
     const wrong: Record<string, readonly unknown[]> = {
       schemaVersion: [2, null],
       exportedAt: [1, null],
       creatorId: [1, null],
       collectedAt: [1.5, '1', null],
       listedRevisions: [{}, null, ['p1'], [['p1']], [['p1', null, null]], [[1, null]], [['p1', 1]]],
-      postFailures: [null, [], 'x', { ...makeResult().postFailures, apiFailed: 0.5 }],
+      postFailures: [null, [], 'x', ...Object.keys(failures).map((key) => ({ ...failures, [key]: 0.5 }))],
       failedPageCount: [1.5, '1', null],
       stoppedReason: ['other', null],
       scannedCreator: [1, null],
@@ -108,19 +109,26 @@ describe('投稿情報ファイル', () => {
     );
 
     const utils = new DownloadUtils();
-    const accepted = Object.entries(wrong).flatMap(([key, values]) =>
-      values
-        .filter((broken) => {
-          try {
-            restoreCollectionFile({ ...file, [key]: broken }, utils, createPostIdArchivePathAllocator(utils), null);
-            return true;
-          } catch {
-            return false;
-          }
-        })
-        .map((broken) => `${key}: ${JSON.stringify(broken)}`),
+    for (const [key, values] of Object.entries(wrong)) {
+      for (const broken of values) {
+        // 後の検査が別の理由で拒否しただけなら、メッセージの先頭が項目名にならない
+        expect(() =>
+          restoreCollectionFile({ ...file, [key]: broken }, utils, createPostIdArchivePathAllocator(utils), null),
+        ).toThrow(`投稿情報ファイルを読み込めません: ${key}`);
+      }
+    }
+  });
+
+  test('通信の失敗で打ち切った収集も、打ち切りの理由を残して往復できる', () => {
+    const file = createCollectionFile('creator', { ...makeResult(), stoppedReason: 'transport-exhausted' });
+    const utils = new DownloadUtils();
+    const { result } = restoreCollectionFile(
+      JSON.parse(JSON.stringify(file)),
+      utils,
+      createPostIdArchivePathAllocator(utils),
+      null,
     );
-    expect(accepted).toEqual([]);
+    expect(result.stoppedReason).toBe('transport-exhausted');
   });
 
   test('打ち切られていない収集と、更新日時の無い投稿も往復できる', () => {
