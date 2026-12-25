@@ -186,6 +186,14 @@ test('2 回目も投稿情報を取得し、前回保存済みの投稿を既定
     await expect(overlay.locator('.review-post-list > li input[type="checkbox"]:checked')).toHaveCount(0);
     await expect(overlay.locator('#review-confirm')).toBeDisabled();
 
+    // 「前回保存済み」は、今の選択で保存する対象があるときだけ表示する
+    await overlay.getByRole('button', { name: '全選択' }).click();
+    const contents = overlay.locator('#review-body, #review-cover, .review-chip input');
+    for (const box of await contents.all()) await box.uncheck();
+    await expect(overlay.locator('.review-post-list > li.is-saved')).toHaveCount(0);
+    await overlay.locator('#review-body').check();
+    await expect(overlay.locator('.review-post-list > li.is-saved')).toHaveCount(2);
+
     // 再観測だけの回でも既存の保存実績は失われない
     const afterSecond = await session.serviceWorker.evaluate(async (creatorId: string) => {
       const key = `fbdlHistory:${creatorId}`;
@@ -378,6 +386,23 @@ test('チェックを切り替えても、フォーカスと、開いたファ�
       await page.keyboard.press('Space');
       await expect(box).toBeChecked({ checked: before });
     }
+
+    // 操作していない行と項目も、選択に合わせて書き換わる
+    const postBoxes = overlay.locator('.review-post-list > li input[type="checkbox"]');
+    await overlay.getByRole('button', { name: '全解除' }).click();
+    await expect(postBoxes.and(overlay.locator(':checked'))).toHaveCount(0);
+    await expect(overlay.locator('#review-body-label')).toHaveText('投稿本文 (0)');
+    await overlay.getByRole('button', { name: '全選択' }).click();
+    await expect(postBoxes.and(overlay.locator(':checked'))).toHaveCount(2);
+    await expect(overlay.locator('#review-body-label')).toHaveText('投稿本文 (2)');
+
+    const contents = overlay.locator('#review-body, #review-cover, .review-chip input');
+    for (const box of await contents.all()) await box.uncheck();
+    await expect(postBoxes.and(overlay.locator(':disabled'))).toHaveCount(2);
+    await expect(overlay.locator('.review-post-list > li.is-disabled')).toHaveCount(2);
+    for (const box of await contents.all()) await box.check();
+    await expect(postBoxes.and(overlay.locator(':checked'))).toHaveCount(2);
+    await expect(overlay.locator('.review-post-list > li.is-disabled')).toHaveCount(0);
 
     // 絞り込みで一度外れた行も、外れている間の選択の変更を反映して、開いたまま戻る
     const search = overlay.locator('.review-search');

@@ -315,6 +315,22 @@ describe('現在のコンテンツ条件に対する保存済み判定', () => {
     cover: { key: { kind: 'cover' }, name: 'cover', extension: '.jpg', metadata: {} },
   };
 
+  test('1 つの判定関数が、投稿ごとの記録で判定する', () => {
+    const isSaved = createSavedPostCheck(
+      makeHistory({
+        catalog: [makeCatalog(), makeCatalog({ postId: 'p2' }), makeCatalog({ postId: 'p3' })],
+        saved: [makeSaved(), makeSaved({ postId: 'p2', bodyWritten: false })],
+      }),
+    );
+    const bodyOnly = { extensions: new Set<string>(), includeCover: false, includeBody: true };
+    expect(['p1', 'p2', 'p3', 'p4'].map((postId) => isSaved({ ...post, postId }, REVISION, bodyOnly))).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
   test('現在選ばれた拡張子の全アセットだけが保存済みなら true にする', () => {
     expect(
       isPostSavedForSelection(makeHistory(), post, REVISION, {

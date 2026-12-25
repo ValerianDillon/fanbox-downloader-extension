@@ -434,12 +434,6 @@ type PreparedDownload = {
   readonly manifest: DownloadManifest;
 };
 
-/**
- * review 画面 (収集完了からダウンロード対象の確定まで) が保持する状態 (Issue #55)。
- *
- * 収集結果 (`result`) は確定後も保持する。完了画面は収集フェーズの失敗件数も併記するため、
- * ZIP フェーズが終わった時点でも必要になる。
- */
 /** 投稿の一覧の 1 行のうち、選択の変更で書き換える要素 */
 type PostRow = {
   readonly item: HTMLLIElement;
@@ -447,6 +441,12 @@ type PostRow = {
   readonly meta: HTMLSpanElement;
 };
 
+/**
+ * review 画面 (収集完了からダウンロード対象の確定まで) が保持する状態 (Issue #55)。
+ *
+ * 収集結果 (`result`) は確定後も保持する。完了画面は収集フェーズの失敗件数も併記するため、
+ * ZIP フェーズが終わった時点でも必要になる。
+ */
 type ReviewContext = {
   readonly creatorId: string;
   readonly result: CollectResult;
