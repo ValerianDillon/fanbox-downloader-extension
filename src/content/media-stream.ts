@@ -56,7 +56,7 @@ export type MediaFetchResult = { blob: Blob | null; status: number; retryAfter: 
  */
 export const MAX_RESUMES = 3;
 
-/** 取得が終わった理由 (診断ログ用)。`'mismatch'` は、応答の範囲や長さが要求や宣言と合わなかったことを表す */
+/** 取得が終わった理由 (診断ログ用)。`'mismatch'` は、応答の範囲、長さ、validator が要求や宣言と合わなかったことを表す */
 export type MediaEndReason =
   | 'complete'
   | 'http'
@@ -103,7 +103,8 @@ type StreamOutcome =
  * 再開: 終端 (`end`) より前に Port が切れたら、受信済みバイト数を offset にして新しい Port で `start` を送る。
  * 初回応答の ETag / Last-Modified を `If-Range` として渡すため、切断中に中身が差し替わっていたら
  * サーバは 200 (全体) を返し、先頭から取り直す (旧本文 prefix + 新本文 suffix の結合を防ぐ)。
- * - 206 かつ Content-Range が要求 offset と一致 → 続きとして受け取り、Content-Range の total を全体長に採用する
+ * `If-Range` を無視して 206 を返すサーバや中継に備え、206 の validator も突き合わせる。
+ * - 206 かつ Content-Range が要求 offset と、validator が `If-Range` と一致 (Last-Modified は無くてもよい) → 続きとして受け取り、Content-Range の total を全体長に採用する
  * - 200 (サーバが Range を無視 / If-Range 不一致) → 受信済みのぶんを捨てて先頭から受け直す
  * - 不一致な 206 → 失敗として上位の再試行に委ねる
  * - それ以外の成功 (204 等) → 受信済みのぶんを捨てて先頭から取り直す
@@ -229,10 +230,11 @@ export async function fetchMediaViaPort(
 /**
  * If-Range に使える representation validator を選ぶ。
  * strong ETag のみ使える (weak ETag `W/...` は If-Range に使えない。RFC 9110 §13.1.5)。
+ * 引用符で始まらない値は ETag の形ではないので使わない。
  * strong ETag が無ければ Last-Modified を使う (サーバは exact match で判定する)。
  */
 function pickValidator(etag: string | null, lastModified: string | null): string | null {
-  if (typeof etag === 'string' && etag.length > 0 && !etag.startsWith('W/')) return etag;
+  if (typeof etag === 'string' && etag.startsWith('"')) return etag;
   if (typeof lastModified === 'string' && lastModified.length > 0) return lastModified;
   return null;
 }
@@ -353,13 +355,19 @@ function streamOnce(
                 (range.total === null || range.end < range.total) &&
                 (usableLength === null || usableLength === range.end - range.start + 1) &&
                 !(range.total !== null && expected !== null && range.total !== expected);
-              if (!rangeOk || !identityEncoding) {
+              // 部分応答をつなげるのは同じ representation のときだけ (RFC 9110 §15.3.7.3)。
+              // ETag は 206 でも必須なので、無ければ不一致とする。Last-Modified は If-Range への 206 では
+              // 省くのが望ましいとされているので、無いことは不一致に数えない (同 §15.3.7)
+              const changed = ifRange?.startsWith('"')
+                ? message.etag !== ifRange
+                : typeof message.lastModified === 'string' && message.lastModified !== ifRange;
+              if (!rangeOk || changed || !identityEncoding) {
                 // 非 identity の 206 も拒否する: offset は展開後バイト数で数えており、符号化表現に対する
                 // Range 応答とは対応しない。受信済みのぶんも捨てる (どこまでが正しいか分からないため)
-                console.warn(
-                  `Range 再開の応答が要求と一致しないため受信済みデータを破棄します: ${url}`,
-                  message.contentRange,
-                );
+                console.warn(`Range 再開の応答が要求と一致しないため受信済みデータを破棄します: ${url}`, {
+                  contentRange: message.contentRange,
+                  validatorChanged: changed,
+                });
                 callbacks.onRestart();
                 finish({ kind: 'transport', status, retryAfter, reason: 'mismatch' });
                 return;
