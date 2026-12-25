@@ -1081,8 +1081,8 @@ export class OverlayController {
    * review 画面を組み立てる (Issue #55)。
    *
    * 選択の SoT は `ReviewContext.selection` であり、チェックボックスの状態ではない。
-   * 検索や再描画でチェックボックスの要素は入れ替わるため、DOM を SoT にすると絞り込みの
-   * 操作だけで選択が変わってしまう。
+   * 絞り込みから外れた投稿の行は DOM に無く、対象が無い項目のチェックは外して見せるため、
+   * DOM を SoT にすると、絞り込みや別の項目の操作だけで選択が変わってしまう。
    */
   private renderReview() {
     const ctx = this.review;
