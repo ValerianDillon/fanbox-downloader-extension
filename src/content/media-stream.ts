@@ -103,6 +103,7 @@ type StreamOutcome =
  * 再開: 終端 (`end`) より前に Port が切れたら、受信済みバイト数を offset にして新しい Port で `start` を送る。
  * 初回応答の ETag / Last-Modified を `If-Range` として渡すため、切断中に中身が差し替わっていたら
  * サーバは 200 (全体) を返し、先頭から取り直す (旧本文 prefix + 新本文 suffix の結合を防ぐ)。
+ * `If-Range` を無視して 206 を返すサーバや中継に備え、206 の validator も突き合わせる。
  * - 206 かつ Content-Range が要求 offset と一致 → 続きとして受け取り、Content-Range の total を全体長に採用する
  * - 200 (サーバが Range を無視 / If-Range 不一致) → 受信済みのぶんを捨てて先頭から受け直す
  * - 不一致な 206 → 失敗として上位の再試行に委ねる
@@ -353,7 +354,11 @@ function streamOnce(
                 (range.total === null || range.end < range.total) &&
                 (usableLength === null || usableLength === range.end - range.start + 1) &&
                 !(range.total !== null && expected !== null && range.total !== expected);
-              if (!rangeOk || !identityEncoding) {
+              // 部分応答をつなげるのは同じ representation のときだけ (RFC 9110 §15.3.7.3)。
+              // 206 は validator を省けるので、無いことは不一致に数えない
+              const current = ifRange?.startsWith('"') ? message.etag : message.lastModified;
+              const changed = typeof current === 'string' && current !== ifRange && message.etag !== ifRange;
+              if (!rangeOk || changed || !identityEncoding) {
                 // 非 identity の 206 も拒否する: offset は展開後バイト数で数えており、符号化表現に対する
                 // Range 応答とは対応しない。受信済みのぶんも捨てる (どこまでが正しいか分からないため)
                 console.warn(

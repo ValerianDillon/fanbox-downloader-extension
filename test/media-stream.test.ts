@@ -180,7 +180,7 @@ describe('fetchMediaViaPort', () => {
     // 初回 Content-Length 無し、206 の Content-Range total も `*` (不明)。欠落を検出できないので、
     // 途中再開 (baseOffset > 0) では end を受けても成功にしない
     const body = bytesOf(600);
-    const { connect } = fakeConnect((req, server) => {
+    const { connect, ports } = fakeConnect((req, server) => {
       if (req.offset === 0) {
         server.send(okHead(null));
         server.send({ type: 'chunk', data: b64(body.subarray(0, 300)) });
@@ -194,12 +194,37 @@ describe('fetchMediaViaPort', () => {
     const result = await fetchMediaViaPort(URL_, undefined, { connect });
     expect(result?.blob).toBeNull();
     expect(result?.status).toBe(206);
+    // 受信済みのぶんを続きに使わず、先頭から取り直す
+    expect(ports.map((p) => p.request?.offset)).toEqual([0, 300, 0, 300]);
+  });
+
+  test.each([
+    ['ETag', { etag: '"v1"' }, { etag: '"v2"' }],
+    ['Last-Modified', { lastModified: 'Mon' }, { lastModified: 'Tue' }],
+  ])('206 の %s が最初の応答と違えば、長さが合っても続きをつなげない (差し替わった本文を混ぜないため)', async (_name, first, second) => {
+    const { connect } = fakeConnect((req, server) => {
+      if (req.offset === 0) {
+        server.send(head({ ok: true, status: 200, contentLength: 1000, ...first }));
+        server.send({ type: 'chunk', data: b64(bytesOf(400)) });
+        server.drop();
+        return;
+      }
+      server.send(head({ ok: true, status: 206, contentLength: 600, contentRange: 'bytes 400-999/1000', ...second }));
+      server.send({ type: 'chunk', data: b64(bytesOf(600)) });
+      server.send({ type: 'end', bytes: 600 });
+    });
+
+    expect(await fetchMediaViaPort(URL_, undefined, { connect })).toEqual({
+      blob: null,
+      status: 206,
+      retryAfter: null,
+    });
   });
 
   test('再開に 206/200 以外の成功 (204) が返っても、空 Blob を成功として返さない', async () => {
     // 204 を「Range 無視」として restart 扱いすると、end.bytes 0 で空 Blob が成功になる (Codex #3)
     const body = bytesOf(1000);
-    const { connect } = fakeConnect((req, server) => {
+    const { connect, ports } = fakeConnect((req, server) => {
       if (req.offset === 0) {
         server.send(okHead(body.length));
         server.send({ type: 'chunk', data: b64(body.subarray(0, 400)) });
@@ -212,6 +237,8 @@ describe('fetchMediaViaPort', () => {
     const result = await fetchMediaViaPort(URL_, undefined, { connect });
     expect(result?.blob).toBeNull();
     expect(result?.status).toBe(204);
+    // 204 の後は受信済みのぶんを捨て、先頭から取り直す
+    expect(ports.map((p) => p.request?.offset)).toEqual([0, 400, 0, 400]);
   });
 
   test('再開要求に初回応答の strong ETag を If-Range として渡す', async () => {

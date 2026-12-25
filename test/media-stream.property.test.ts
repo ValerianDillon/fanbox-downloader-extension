@@ -9,13 +9,13 @@ import { propertyRunsFromEnv } from './property-runs';
  * 分割転送の両側 (`fetchMediaViaPort` と `streamMedia`) をメモリ上の Port でつなぎ、
  * 応答するサーバーの種類と、接続ごとの故障の組み合わせに対する性質を確認する。
  *
- * サーバーは HTTP の規則に従うものだけを作る。`If-Range` が今のバージョンと一致したときだけ 206 を返し、
- * 一致しなければ全体を 200 で返す。範囲が本文の外なら 416 を返す。
+ * サーバーは、`If-Range` が今のバージョンと一致したときだけ 206 を返し、一致しなければ全体を 200 で返す。
+ * 範囲が本文の外なら 416 を返す。`If-Range` を見ずに 206 を返すサーバーも作るが、validator は正しく返す。
  * Range に対応しないサーバーと、validator や長さを返さないサーバーも含む。
  * 接続ごとにバージョンを選び直すので、切断の間に中身が差し替わる入力もできる。
  * 1 本の接続の故障は 1 つまでにする。chunk の欠落は終端の照合でしか見つからず、終端より前に切れる故障と
  * 同じ接続で重なると検出できない。Port は送った順にメッセージを届けるので、この組み合わせは守る対象にしない。
- * 規則に従わない応答 (範囲の合わない 206 など) は例示テスト (`media-stream.test.ts`) が受け持つ。
+ * ほかの規則に従わない応答 (範囲の合わない 206 など) は例示テスト (`media-stream.test.ts`) が受け持つ。
  */
 
 const PROPERTY_RUNS = propertyRunsFromEnv(process.env.FBDL_PBT_RUNS, 1000);
@@ -26,6 +26,8 @@ type Validator = 'etag' | 'weak-etag' | 'last-modified' | 'none';
 type ServerSpec = {
   readonly supportsRange: boolean;
   readonly validator: Validator;
+  /** `If-Range` を見ずに、いつも 206 を返す */
+  readonly ignoresIfRange: boolean;
   readonly sendsContentLength: boolean;
   /** 206 の Content-Range に全体長を書くか (`*` にするか) */
   readonly sendsTotal: boolean;
@@ -61,6 +63,7 @@ const bodyArb = fc.oneof(
 const serverArb: fc.Arbitrary<ServerSpec> = fc.record({
   supportsRange: fc.boolean(),
   validator: fc.constantFrom<Validator>('etag', 'etag', 'last-modified', 'weak-etag', 'none'),
+  ignoresIfRange: fc.constantFrom(false, false, true),
   sendsContentLength: fc.boolean(),
   sendsTotal: fc.boolean(),
   compressed: fc.constantFrom(false, false, false, true),
@@ -105,7 +108,10 @@ function respond(scenario: Scenario, connection: ConnectionSpec, init: RequestIn
   if (validator !== null) headers.set(validator.header, validator.value);
 
   const start = Number(/^bytes=(\d+)-$/.exec(requested.Range ?? '')?.[1] ?? 0);
-  const matches = requested['If-Range'] === undefined || requested['If-Range'] === validator?.value;
+  const matches =
+    server.ignoresIfRange ||
+    requested['If-Range'] === undefined ||
+    (server.validator !== 'weak-etag' && requested['If-Range'] === validator?.value);
   const partial = server.supportsRange && start > 0 && matches;
   if (partial && start >= whole.length) {
     return { status: 416, ok: false, headers, body: null } as unknown as Response;
@@ -272,7 +278,10 @@ describe('分割転送の両側をつないだ性質', () => {
           const scenario = { ...base, connections: [{ ...first, fault: { kind: 'drop' as const, after } }, ...rest] };
           const { result, bytes, fetchSignals } = await run(scenario);
           // 全体を受け取った後、終端の前に切れた。範囲の外の要求になるので、取得をやり直すのは上位の再試行である
-          if (result?.status === 416) return;
+          if (result?.status === 416) {
+            expect(fetchSignals).toHaveLength(2);
+            return;
+          }
 
           expect(bytes !== null && same(scenario.versions[0], bytes)).toBe(true);
           const { server } = scenario;
