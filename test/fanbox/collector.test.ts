@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { ARCHIVE_FORMAT_VERSION } from '../../src/content/archive-path';
-import { ResponseParseError, resetSharedBackoff } from '../../src/content/fanbox/api';
+import { DEFAULT_API_RATE_LIMIT_MS, ResponseParseError, resetSharedBackoff } from '../../src/content/fanbox/api';
 import { collect, PostBodyInvalidError, type ProgressCallback } from '../../src/content/fanbox/collector';
 import { type CreatorHistory, HISTORY_SCHEMA_VERSION } from '../../src/history-record';
 
@@ -551,6 +551,46 @@ describe('collect', () => {
     expect([result.limited, result.completedFullScan]).toEqual([false, true]);
   });
 
+  test('件数上限の 0 は、上限なしとして扱う', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
+
+    const result = await collect(
+      CREATOR_ID,
+      undefined,
+      { ...SETTINGS, limit: 0 },
+      () => {},
+      new AbortController().signal,
+    );
+
+    expect([result.addedPostCount, result.limited]).toEqual([1, false]);
+  });
+
+  test('取得の間隔を渡さなければ、既定の間隔を空ける (空欄で下限まで縮めると、API の制限に達しやすくなるため)', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
+    const waits: number[] = [];
+    const immediate = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: TimerHandler, ms?: number) => {
+      waits.push(ms ?? 0);
+      return immediate(handler as () => void, ms);
+    }) as unknown as typeof setTimeout;
+    try {
+      await collect(
+        CREATOR_ID,
+        undefined,
+        { ...SETTINGS, apiIntervalMs: null },
+        () => {},
+        new AbortController().signal,
+      );
+    } finally {
+      globalThis.setTimeout = immediate;
+    }
+
+    const between = waits.filter((ms) => ms > 0 && ms <= DEFAULT_API_RATE_LIMIT_MS);
+    expect(between.length).toBeGreaterThan(0);
+    // 前の要求からの経過時間を引いた値なので、下限の 50 ミリ秒と区別できるところまでを見る
+    expect(Math.max(...between)).toBeGreaterThan(DEFAULT_API_RATE_LIMIT_MS / 2);
+  });
+
   test('単一投稿モードは creator の走査ではないと報告する (一覧を見ていない収集で走査実績を書かせないため)', async () => {
     mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: POST_FULL } } });
 
@@ -718,6 +758,13 @@ describe('collect', () => {
     expect(result.postFailures.unavailableRestricted).toBe(1);
     expect(result.postFailures.unavailableMissingBody).toBe(0);
     expect(JSON.parse(result.downloadObject.stringify()).posts).toHaveLength(0);
+  });
+
+  test('詳細を取得してから閲覧できないと分かった投稿も、閲覧の制限として数える', async () => {
+    mockApi({ ...BASE_RESPONSES, [POST_INFO_URL]: { body: { post: { ...POST_FULL, isRestricted: true } } } });
+
+    const { postFailures } = await collectCreator();
+    expect([postFailures.unavailable, postFailures.unavailableRestricted]).toEqual([1, 1]);
   });
 
   test('isIgnoreFree のとき閲覧できない無料投稿は失敗に数えない', async () => {

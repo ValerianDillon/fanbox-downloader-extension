@@ -111,10 +111,10 @@ describe('投稿情報ファイル', () => {
     const utils = new DownloadUtils();
     for (const [key, values] of Object.entries(wrong)) {
       for (const broken of values) {
-        // 後の検査が別の理由で拒否しただけなら、メッセージの先頭が項目名にならない
+        // 項目の間の食い違い (「creatorId と collection.id が一致しません」) で拒否しただけのものを除く
         expect(() =>
           restoreCollectionFile({ ...file, [key]: broken }, utils, createPostIdArchivePathAllocator(utils), null),
-        ).toThrow(`投稿情報ファイルを読み込めません: ${key}`);
+        ).toThrow(new RegExp(`読み込めません: ${key}(?! と )`));
       }
     }
   });

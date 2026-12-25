@@ -2425,6 +2425,16 @@ describe('DownloadHelper.downloadZip', () => {
       expect(rootEntry?.dosDate).toBe(expected.dosDate);
     });
 
+    test('ルートディレクトリの日時は、新しい投稿が先に並んでいても最大値になる', async () => {
+      const obj = createValidObj();
+      [obj.posts[0].publishedDatetime, obj.posts[1].publishedDatetime] = [
+        obj.posts[1].publishedDatetime,
+        obj.posts[0].publishedDatetime,
+      ];
+      const rootEntry = parseCentralDirectory(await runDownloadZip(obj)).byName.get('creator-id/');
+      expect(rootEntry?.dosDate).toBe(dosMidnight(2024, 6, 15).dosDate);
+    });
+
     test('ルート index.html の日時がルートディレクトリと同じ rootDate (有効な publishedDatetime の最大値) と一致する', async () => {
       const buf = await runDownloadZip(createValidObj());
       const cd = parseCentralDirectory(buf);
