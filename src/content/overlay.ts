@@ -224,7 +224,9 @@ export type CompleteMessageParams = {
  * 可能性があります」という理由を付けていたが、これは理由を混ぜて断定していた。
  * 観測できた事実 (どの段階の何件が失敗したか) と理由の推測を、カテゴリごとに分けて出す。
  */
-function buildFailureLines(params: CompleteMessageParams): string[] {
+function buildFailureLines(
+  params: Pick<CompleteMessageParams, 'postFailures' | 'failedPageCount' | 'failedFileCount'>,
+): string[] {
   const lines: string[] = [];
   if (params.postFailures.unavailable > 0) {
     lines.push(
@@ -251,6 +253,21 @@ function buildFailureLines(params: CompleteMessageParams): string[] {
     );
   }
   return lines;
+}
+
+export function buildReviewWarning(
+  result: Pick<CollectResult, 'postFailures' | 'failedPageCount' | 'stoppedReason'>,
+): string | null {
+  const lines = buildFailureLines({ ...result, failedFileCount: 0 });
+  if (!result.stoppedReason && lines.length === 0) return null;
+
+  let headline = '収集で取得できなかったものがあります';
+  if (result.stoppedReason === 'rate-limit-exhausted') {
+    headline = 'レート制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)';
+  } else if (result.stoppedReason === 'transport-exhausted') {
+    headline = '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)';
+  }
+  return [headline, ...lines].join('\n');
 }
 
 /**
@@ -1092,6 +1109,14 @@ export class OverlayController {
     const h2 = document.createElement('h2');
     h2.textContent = 'ダウンロード対象を選択';
     this.panelEl.appendChild(h2);
+
+    const warning = buildReviewWarning(ctx.result);
+    if (warning) {
+      const notice = document.createElement('p');
+      notice.id = 'review-warning';
+      notice.textContent = warning;
+      this.panelEl.appendChild(notice);
+    }
 
     const counts = document.createElement('p');
     counts.className = 'review-counts';

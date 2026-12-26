@@ -12,6 +12,7 @@ import { PostBodyInvalidError, type PostFailureCounts } from '../src/content/fan
 import {
   ALREADY_SAVED_HEADLINE,
   buildCompleteMessage,
+  buildReviewWarning,
   COMPLETE_HEADLINE,
   type CompleteMessageParams,
   describePickerFailure,
@@ -172,6 +173,38 @@ function emptyPostFailures(overrides: Partial<PostFailureCounts> = {}): PostFail
     ...overrides,
   };
 }
+
+describe('選択画面の収集警告', () => {
+  const base = { postFailures: emptyPostFailures(), failedPageCount: 0 };
+
+  test('欠落も打ち切りもなければ警告しない', () => {
+    expect(buildReviewWarning(base)).toBeNull();
+  });
+
+  test('一覧ページの失敗件数を表示する', () => {
+    expect(buildReviewWarning({ ...base, failedPageCount: 1 })).toBe(
+      '収集で取得できなかったものがあります\n取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)',
+    );
+  });
+
+  test('投稿の失敗件数を表示する', () => {
+    expect(buildReviewWarning({ ...base, postFailures: emptyPostFailures({ apiFailed: 2 }) })).toBe(
+      '収集で取得できなかったものがあります\nAPI 通信に失敗した投稿: 2 件 (時間を置いて再試行してください)',
+    );
+  });
+
+  test('失敗件数が 0 でもレート制限による打ち切りを表示する', () => {
+    expect(buildReviewWarning({ ...base, stoppedReason: 'rate-limit-exhausted' })).toBe(
+      'レート制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)',
+    );
+  });
+
+  test('通信失敗による打ち切りの後に一覧ページの失敗件数を表示する', () => {
+    expect(buildReviewWarning({ ...base, stoppedReason: 'transport-exhausted', failedPageCount: 1 })).toBe(
+      '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)\n取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)',
+    );
+  });
+});
 
 /**
  * Issue #18 第 1 段階・Issue #14: 完了画面の分岐 (buildCompleteMessage) のテスト。
