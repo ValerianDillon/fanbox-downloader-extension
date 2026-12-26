@@ -209,6 +209,44 @@ test('2 回目も投稿情報を取得し、前回保存済みの投稿を既定
   }
 });
 
+test('取得できた投稿がすべて前回保存済みでも一覧ページの失敗を選択変更後まで表示する', async () => {
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'review-warning');
+  const { context, page, overlay, userDataDir } = session;
+  try {
+    await confirmReview(session);
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'complete', zipDone: '1' });
+
+    await overlay.getByRole('button', { name: '閉じる' }).click();
+    await page.locator('#fanbox-downloader-ext-fab button').click();
+    await expect(overlay.locator('#history-forget')).toBeVisible({ timeout: 10_000 });
+
+    const secondPage = LIST_PAGE_URL.replace('cursor=1', 'cursor=2');
+    await context.route(PAGINATE_URL, (route) =>
+      route.fulfill({ json: { body: { pageUrls: [LIST_PAGE_URL, secondPage] } } }),
+    );
+    await context.route(LIST_PAGE_URL, (route) => route.fulfill({ status: 500 }));
+    await context.route(secondPage, (route) => route.fulfill({ json: LIST_PAGE_RESPONSE }));
+    await overlay.getByRole('button', { name: '投稿を収集' }).click();
+
+    await expect
+      .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
+      .toMatchObject({ overlayState: 'review', addedPostCount: '2', selectedPostCount: '0' });
+    const warning = overlay.locator('#review-warning');
+    const line = '取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)';
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText(line);
+    await overlay.getByRole('button', { name: '全選択' }).click();
+    await expect(overlay.locator('#review-confirm')).toBeEnabled();
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText(line);
+  } finally {
+    await context.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
 /**
  * Issue #14 の中心要件の回帰テスト: 登録できた投稿 (addByPostInfo が 'added' を返した投稿) が
  * 0 件のとき、ZIP を一切書き込まない (downloadAsZip / handle.createWritable を呼ばない) こと。
