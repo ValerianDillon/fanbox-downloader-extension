@@ -200,7 +200,13 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
 });
 
 test('ほかのタブでオフにすると、開いている設定画面の表示も変わり、続いている収集の記録も止まる (Issue #78)', async () => {
-  const session = await launchAndStartCollecting(JSON_RESPONSES, 'diagnostics-tabs');
+  const { promise, resolve: resume } = Promise.withResolvers<void>();
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'diagnostics-tabs', {
+    routeOverride: async (_, url) => {
+      if (url === POST_INFO_URL_B) await promise;
+      return false;
+    },
+  });
   const { context, page, overlay, serviceWorker } = session;
   try {
     page.on('dialog', (dialog) => void dialog.accept());
@@ -213,8 +219,8 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
     await openPanel(other);
     const otherOverlay = other.locator('#fanbox-downloader-ext-overlay');
     await expect(otherOverlay.locator('#diagnostics-enabled')).toBeChecked();
-    // 最初の送信 (5 秒後) より収集が長くかかる間隔にして、途中でオフにする
-    await otherOverlay.locator('.setting-row input[type="number"]').nth(1).fill('2000');
+    // 最初の送信後にオフにするまで、2 件目の投稿情報を返さず収集中に保つ。
+    await otherOverlay.locator('.setting-row input[type="number"]').nth(1).fill('50');
     await expect(overlay.locator('#diagnostics-export')).toBeDisabled();
     await otherOverlay.getByRole('button', { name: '投稿を収集' }).click();
     const third = await context.newPage();
@@ -232,6 +238,7 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
       );
     const logsWhenOff = await storedLogs();
     expect(logsWhenOff).not.toContain('fbdlDiagSession');
+    resume();
     await expect
       .poll(() => other.evaluate(readTestState), { timeout: 30_000 })
       .toMatchObject({ overlayState: 'review' });
@@ -239,6 +246,7 @@ test('ほかのタブでオフにすると、開いている設定画面の表�
     // 開いたままの設定画面の表示も変わる
     await expect(thirdOverlay.locator('#diagnostics-enabled')).not.toBeChecked();
   } finally {
+    resume();
     await closeSession(session);
   }
 });
