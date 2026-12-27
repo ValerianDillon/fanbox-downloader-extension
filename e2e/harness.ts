@@ -184,16 +184,6 @@ export async function launchAndStartCollecting(
     ],
   });
 
-  // 拡張の service worker (MV3 background) が起動していることを確認する
-  let serviceWorker = context.serviceWorkers().find((sw) => sw.url().startsWith('chrome-extension://'));
-  serviceWorker ??= await context.waitForEvent('serviceworker', {
-    predicate: (sw) => sw.url().startsWith('chrome-extension://'),
-  });
-  // manifest の background.service_worker (= 'service-worker.js') で終わる URL であることを見て、
-  // 「chrome-extension:// で始まる」というフィルタと同義の (常に真になる) assert ではなく、
-  // 自拡張の service worker であることを実質的に検証する
-  expect(serviceWorker.url().endsWith(`/${SERVICE_WORKER_FILE_NAME}`)).toBe(true);
-
   const unexpectedRequests: string[] = [];
 
   if (process.env.FBDL_E2E_DEBUG) {
@@ -270,6 +260,13 @@ export async function launchAndStartCollecting(
   const intervalInput = overlay.locator('.setting-row input[type="number"]').nth(1);
   await intervalInput.fill(String(options.apiIntervalMs ?? 50));
   await overlay.getByRole('button', { name: '投稿を収集' }).click();
+
+  // 起動時のイベントだけを待つと、届かなかったときに worker を起こす収集要求まで進めない。
+  let serviceWorker = context.serviceWorkers().find((sw) => sw.url().startsWith('chrome-extension://'));
+  serviceWorker ??= await context.waitForEvent('serviceworker', {
+    predicate: (sw) => sw.url().startsWith('chrome-extension://'),
+  });
+  expect(serviceWorker.url().endsWith(`/${SERVICE_WORKER_FILE_NAME}`)).toBe(true);
 
   return { context, page, overlay, serviceWorker, userDataDir, unexpectedRequests };
 }
