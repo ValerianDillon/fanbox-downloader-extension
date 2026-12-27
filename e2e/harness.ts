@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { BrowserContext, Locator, Page, Route, Worker } from '@playwright/test';
@@ -154,7 +154,7 @@ export type LaunchOptions = {
 };
 
 /**
- * dist-test/ を読み込んだ拡張プロファイルを起動し、FANBOX API を jsonResponses でモックした上で
+ * dist-test/ のコピーを専用プロファイルに読み込み、FANBOX API を jsonResponses でモックした上で
  * FAB クリック → 「投稿を収集」まで進める共通セットアップ。
  *
  * 収集が終わると overlay は review 状態で止まる (Issue #55)。ZIP 生成まで進めたいテストは
@@ -162,8 +162,7 @@ export type LaunchOptions = {
  * 未対応のレスポンス形式) を検証するテストは呼ばない。
  *
  * 個々のテストは戻り値の page/overlay を使って、そこから先 (完了までの待機や状態の検証) だけを書く。
- * 呼び出し側は必ず finally で context.close() / rm(userDataDir, ...) を行うこと
- * (このヘルパー自体は後始末をしない)。
+ * 呼び出し側は戻り値を必ず finally で closeSession() に渡すこと。
  */
 export async function launchAndStartCollecting(
   jsonResponses: Record<string, unknown>,
@@ -171,14 +170,33 @@ export async function launchAndStartCollecting(
   options: LaunchOptions = {},
 ): Promise<ExtensionSession> {
   const userDataDir = await mkdtemp(path.join(tmpdir(), `fbdl-smoke-${namePrefix}-`));
-  const extensionPath = path.resolve(process.cwd(), 'dist-test');
+  let context: BrowserContext | undefined;
+  try {
+    context = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: true,
+      env: browserEnv(),
+      ignoreDefaultArgs: ['--disable-extensions'],
+      args: ['--enable-unsafe-extension-debugging', ...(process.env.CI ? ['--no-sandbox'] : [])],
+    });
+    return await startCollecting(context, userDataDir, jsonResponses, options);
+  } catch (error) {
+    await disposeProfile(context, userDataDir);
+    throw error;
+  }
+}
 
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    channel: 'chromium',
-    headless: true,
-    env: browserEnv(),
-    ignoreDefaultArgs: ['--disable-extensions'],
-    args: ['--enable-unsafe-extension-debugging', ...(process.env.CI ? ['--no-sandbox'] : [])],
+async function startCollecting(
+  context: BrowserContext,
+  userDataDir: string,
+  jsonResponses: Record<string, unknown>,
+  options: LaunchOptions,
+): Promise<ExtensionSession> {
+  // Chromium は拡張の直下に _metadata を書き込むため、並列で同じ場所を読み込むと衝突する。
+  const extensionPath = path.join(userDataDir, 'extension');
+  await cp('dist-test', extensionPath, {
+    recursive: true,
+    filter: (source) => path.basename(source) !== '_metadata',
   });
 
   // 起動引数で読み込むと、インストールが完了する前にページを開くことがある。
@@ -290,6 +308,13 @@ export async function confirmReview(session: ExtensionSession): Promise<void> {
 
 /** launchAndStartCollecting で起動したセッションの後始末 (finally から呼ぶ) */
 export async function closeSession(session: ExtensionSession): Promise<void> {
-  await session.context.close();
-  await rm(session.userDataDir, { recursive: true, force: true });
+  await disposeProfile(session.context, session.userDataDir);
+}
+
+async function disposeProfile(context: BrowserContext | undefined, userDataDir: string): Promise<void> {
+  try {
+    await context?.close();
+  } finally {
+    await rm(userDataDir, { recursive: true, force: true });
+  }
 }

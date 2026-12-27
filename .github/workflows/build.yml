@@ -30,22 +30,7 @@ jobs:
       - name: Build
         run: bun run build
 
-      # --shard では全体の検出件数が 0 でも成功するため、分割前に検査する。
-      - run: bunx playwright test --list --forbid-only
-
   smoke:
-    needs: smoke-shard
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require all Playwright shards
-        run: test "${{ needs.smoke-shard.result }}" = success
-
-  smoke-shard:
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,13 +52,13 @@ jobs:
         run: bunx playwright install --no-shell chromium
 
       - name: Smoke test (Playwright, extension e2e)
-        run: bun run test:smoke --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun run test:smoke --forbid-only
 
       - name: Upload e2e traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-traces-${{ matrix.shard }}-${{ github.run_attempt }}
+          name: e2e-traces-${{ github.run_attempt }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
