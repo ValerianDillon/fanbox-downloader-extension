@@ -1856,7 +1856,8 @@ const dosMidnight = (year: number, month: number, day: number) => ({
 });
 
 describe('DownloadHelper.downloadZip', () => {
-  const utils = new DownloadUtils();
+  // メディアはモックから返るため、添付ごとの負荷軽減用の待機を省く。
+  const utils = Object.assign(new DownloadUtils(), { sleep: async () => {} });
   const helper = new DownloadHelper(utils);
 
   /**

@@ -177,22 +177,20 @@ export async function launchAndStartCollecting(
     channel: 'chromium',
     headless: true,
     env: browserEnv(),
-    args: [
-      `--disable-extensions-except=${extensionPath}`,
-      `--load-extension=${extensionPath}`,
-      ...(process.env.CI ? ['--no-sandbox'] : []),
-    ],
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--enable-unsafe-extension-debugging', ...(process.env.CI ? ['--no-sandbox'] : [])],
   });
 
-  // 拡張の service worker (MV3 background) が起動していることを確認する
-  let serviceWorker = context.serviceWorkers().find((sw) => sw.url().startsWith('chrome-extension://'));
-  serviceWorker ??= await context.waitForEvent('serviceworker', {
-    predicate: (sw) => sw.url().startsWith('chrome-extension://'),
-  });
-  // manifest の background.service_worker (= 'service-worker.js') で終わる URL であることを見て、
-  // 「chrome-extension:// で始まる」というフィルタと同義の (常に真になる) assert ではなく、
-  // 自拡張の service worker であることを実質的に検証する
-  expect(serviceWorker.url().endsWith(`/${SERVICE_WORKER_FILE_NAME}`)).toBe(true);
+  // 起動引数で読み込むと、インストールが完了する前にページを開くことがある。
+  const browser = context.browser();
+  if (!browser) throw new Error('Chromium を取得できません');
+  const cdp = await browser.newBrowserCDPSession();
+  const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
+  await cdp.detach();
+  const workerUrl = `chrome-extension://${id}/${SERVICE_WORKER_FILE_NAME}`;
+  const serviceWorker =
+    context.serviceWorkers().find((sw) => sw.url() === workerUrl) ??
+    (await context.waitForEvent('serviceworker', { predicate: (sw) => sw.url() === workerUrl }));
 
   const unexpectedRequests: string[] = [];
 
