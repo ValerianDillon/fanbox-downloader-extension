@@ -177,12 +177,20 @@ export async function launchAndStartCollecting(
     channel: 'chromium',
     headless: true,
     env: browserEnv(),
-    args: [
-      `--disable-extensions-except=${extensionPath}`,
-      `--load-extension=${extensionPath}`,
-      ...(process.env.CI ? ['--no-sandbox'] : []),
-    ],
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--enable-unsafe-extension-debugging', ...(process.env.CI ? ['--no-sandbox'] : [])],
   });
+
+  // 起動引数で読み込むと、インストールが完了する前にページを開くことがある。
+  const browser = context.browser();
+  if (!browser) throw new Error('Chromium を取得できません');
+  const cdp = await browser.newBrowserCDPSession();
+  const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
+  await cdp.detach();
+  const workerUrl = `chrome-extension://${id}/${SERVICE_WORKER_FILE_NAME}`;
+  const serviceWorker =
+    context.serviceWorkers().find((sw) => sw.url() === workerUrl) ??
+    (await context.waitForEvent('serviceworker', { predicate: (sw) => sw.url() === workerUrl }));
 
   const unexpectedRequests: string[] = [];
 
@@ -260,13 +268,6 @@ export async function launchAndStartCollecting(
   const intervalInput = overlay.locator('.setting-row input[type="number"]').nth(1);
   await intervalInput.fill(String(options.apiIntervalMs ?? 50));
   await overlay.getByRole('button', { name: '投稿を収集' }).click();
-
-  // 起動時のイベントだけを待つと、届かなかったときに worker を起こす収集要求まで進めない。
-  let serviceWorker = context.serviceWorkers().find((sw) => sw.url().startsWith('chrome-extension://'));
-  serviceWorker ??= await context.waitForEvent('serviceworker', {
-    predicate: (sw) => sw.url().startsWith('chrome-extension://'),
-  });
-  expect(serviceWorker.url().endsWith(`/${SERVICE_WORKER_FILE_NAME}`)).toBe(true);
 
   return { context, page, overlay, serviceWorker, userDataDir, unexpectedRequests };
 }
