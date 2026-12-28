@@ -68,6 +68,11 @@ Biome が実行のたびに行の順を並べ替え、`bun run lint` の結果�
 リリースはバージョンを更新する PR の CI 成功と squash merge の後、マージコミットへ同じ `vX.Y.Z` タグを付けて公開する。
 その PR に `release-notes/X.Y.Z.md` も入れる。Release の本文になり、形式は `test/release-notes.test.ts` が検査する。
 
+公開して SHA-256 と attestation を確認したら、手元の Chrome が読み込んでいる展開先の中身を、その ZIP の中身に置き換える (Chrome が作る `_metadata/` は残し、前の中身は退避する)。
+展開先のパスは `~/.config/fanbox-downloader/unpacked-dir` の 1 行に書く。
+利用者に残す作業は、拡張の再読み込みと FANBOX のページの再読み込みだけである。
+このファイルが無い PC では、置き換えの手順を利用者に渡す。
+
 ## 共有層の由来
 
 `packages/download-helper` は ValerianDillon/download-helper の `7924a2e` (v11.0.1) から移した。
