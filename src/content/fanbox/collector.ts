@@ -31,9 +31,8 @@ export type CollectorSettings = {
  * 投稿単位の失敗の内訳 (Issue #14)。
  *
  * 理由によって呼び出し側 (overlay.ts) の扱いが違う (表示を分ける、閾値判定には使わない等) ため、
- * 合算した 1 個の数値ではなく理由別に持つ。unavailable はさらに reason 別の内訳も持つが、
- * これは観測用であり表示は unavailable に合流させる (isRestricted: false かつ本文なしが
- * 実際に起こるかは未観測のため、reason 別の表示までは Issue #14 の必須範囲としない)。
+ * 合算した 1 個の数値ではなく理由別に持つ。unavailable の内訳も表示では分け、支援プランの
+ * 範囲外は普通に起こりうるため失敗として扱わず、本文なしだけを失敗として扱う。
  */
 export type PostFailureCounts = {
   /** 本文を利用できなかった投稿の合計 (unavailableRestricted + unavailableMissingBody) */

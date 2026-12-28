@@ -95,7 +95,7 @@ export const PARTIAL_DOWNLOAD_MESSAGE = 'ここまでの内容を保存して終
 export const COMPLETE_HEADLINE = 'ダウンロードが完了しました';
 
 /**
- * 収集フェーズ (postFailures / failedPageCount) または ZIP フェーズ (failedFileCount) の
+ * 収集フェーズ (postFailures の失敗 / failedPageCount) または ZIP フェーズ (failedFileCount) の
  * いずれかに欠落があった、非中断の完了画面の見出し (Issue #18 第 1 段階。Issue #14 で
  * 条件を ZIP フェーズのファイル欠落のみから収集フェーズの欠落も含める形に拡張した —
  * 拡張前は収集フェーズの欠落だけがあっても見出しが COMPLETE_HEADLINE のままで、
@@ -220,18 +220,15 @@ export type CompleteMessageParams = {
 /**
  * 収集・ZIP 両フェーズの失敗を、理由ごとに独立した行として列挙する (Issue #14)。
  *
- * 従来は 1 文に "と" で連結し、まとめて「支援プランの範囲外か、FANBOX のレート制限の
- * 可能性があります」という理由を付けていたが、これは理由を混ぜて断定していた。
- * 観測できた事実 (どの段階の何件が失敗したか) と理由の推測を、カテゴリごとに分けて出す。
+ * 支援プランの範囲外で閲覧できない投稿は失敗ではないため含めない (buildRestrictedLine で別に示す)。
+ * 理由を混ぜて 1 文にすると原因を断定してしまうため、観測できた事実をカテゴリごとに分けて出す。
  */
 function buildFailureLines(
   params: Pick<CompleteMessageParams, 'postFailures' | 'failedPageCount' | 'failedFileCount'>,
 ): string[] {
   const lines: string[] = [];
-  if (params.postFailures.unavailable > 0) {
-    lines.push(
-      `本文を利用できなかった投稿: ${params.postFailures.unavailable} 件 (閲覧権限または支援プランの範囲外など)`,
-    );
+  if (params.postFailures.unavailableMissingBody > 0) {
+    lines.push(`本文を取得できなかった投稿: ${params.postFailures.unavailableMissingBody} 件`);
   }
   if (params.postFailures.unsupported > 0) {
     lines.push(`未対応の本文形式: ${params.postFailures.unsupported} 件 (拡張機能の更新が必要な可能性があります)`);
@@ -253,6 +250,16 @@ function buildFailureLines(
     );
   }
   return lines;
+}
+
+/**
+ * 支援プランの範囲外などで閲覧できない投稿の件数行を返す。該当が無ければ null。
+ *
+ * 範囲外は取得の失敗ではないため、失敗の行や見出しの判定には使わない。
+ */
+export function buildRestrictedLine(postFailures: PostFailureCounts): string | null {
+  if (postFailures.unavailableRestricted === 0) return null;
+  return `支援プランの範囲外などで閲覧できない投稿: ${postFailures.unavailableRestricted} 件 (保存の対象外です)`;
 }
 
 export function buildReviewWarning(
@@ -289,9 +296,9 @@ export function buildReviewWarning(
  *    aborted かどうかに関わらず最優先 (非中断時と同じ見出し)。ZIP フェーズも中断していた場合は、
  *    その事実 (PARTIAL_DOWNLOAD_MESSAGE) を本文で併記する
  * 3. 単純な中断 (収集フェーズは打ち切りなく完了、ZIP フェーズのみ「ここまでで終了」): PARTIAL_DOWNLOAD_MESSAGE
- * 4. 収集フェーズ (postFailures/failedPageCount) または ZIP フェーズ (failedFileCount) の
- *    いずれかに欠落があれば: PARTIAL_FILE_FAILURE_HEADLINE (buildFailureLines が 1 行でも
- *    出力される場合と同値。本文の詳細行と見出しが矛盾しないようにする)
+ * 4. 収集フェーズの失敗 (postFailures の本文なし・未対応・API 失敗、failedPageCount) または
+ *    ZIP フェーズ (failedFileCount) のいずれかに欠落があれば: PARTIAL_FILE_FAILURE_HEADLINE
+ *    (buildFailureLines が 1 行でも出力される場合と同値。本文の詳細行と見出しが矛盾しないようにする)
  * 5. 何も無ければ COMPLETE_HEADLINE
  *
  * 「未対応のレスポンス形式のため中断しました」(UNSUPPORTED_RESPONSE_HEADLINE) はここには
@@ -313,32 +320,34 @@ export function buildCompleteMessage(params: CompleteMessageParams): string {
 
 function buildDownloadOutcome(params: CompleteMessageParams): string {
   const failureLines = buildFailureLines(params);
-  const failedSuffix = failureLines.length ? `\n${failureLines.join('\n')}` : '';
+  const restrictedLine = buildRestrictedLine(params.postFailures);
+  const detailLines = restrictedLine ? [...failureLines, restrictedLine] : failureLines;
+  const detailSuffix = detailLines.length ? `\n${detailLines.join('\n')}` : '';
 
   if (params.addedPostCount === 0) {
     // 全部が「前回保存済み」で省かれたなら、取りこぼしではなく更新が無かっただけである。
     // NOTHING_SAVED_HEADLINE のままだと、差分が無いことを失敗のように読ませてしまう
     if ((params.skippedByHistoryCount ?? 0) > 0 && failureLines.length === 0) {
-      return ALREADY_SAVED_HEADLINE;
+      return `${ALREADY_SAVED_HEADLINE}${detailSuffix}`;
     }
-    return `${NOTHING_SAVED_HEADLINE}${failedSuffix}`;
+    return `${NOTHING_SAVED_HEADLINE}${detailSuffix}`;
   }
   if (params.stoppedReason) {
     const abortedNote = params.aborted ? `\n${PARTIAL_DOWNLOAD_MESSAGE}` : '';
     // 原因で文言を分ける。レート制限なら時間を置けばよいが、通信の失敗は環境側を確認する必要がある
     const headline =
       params.stoppedReason === 'rate-limit-exhausted' ? RATE_LIMIT_EXHAUSTED_HEADLINE : TRANSPORT_EXHAUSTED_HEADLINE;
-    return `${headline}${abortedNote}${failedSuffix}`;
+    return `${headline}${abortedNote}${detailSuffix}`;
   }
   if (params.aborted) {
-    return `${PARTIAL_DOWNLOAD_MESSAGE}${failedSuffix}`;
+    return `${PARTIAL_DOWNLOAD_MESSAGE}${detailSuffix}`;
   }
   // 収集フェーズ・ZIP フェーズのいずれかに欠落があれば PARTIAL_FILE_FAILURE_HEADLINE にする。
-  // failureLines は buildFailureLines が同じ 5 分類 (unavailable/unsupported/apiFailed/
+  // failureLines は buildFailureLines が同じ 5 分類 (unavailableMissingBody/unsupported/apiFailed/
   // failedPageCount/failedFileCount) を見て組み立てるため、判定をそこに合わせておくことで
   // 「本文には欠落の行があるのに見出しは完了扱い」という矛盾を防ぐ
   const headline = failureLines.length > 0 ? PARTIAL_FILE_FAILURE_HEADLINE : COMPLETE_HEADLINE;
-  return `${headline}${failedSuffix}`;
+  return `${headline}${detailSuffix}`;
 }
 
 function isSamePage(a: PageType, b: PageType): boolean {
@@ -1122,6 +1131,15 @@ export class OverlayController {
     counts.className = 'review-counts';
     counts.id = 'review-counts';
     this.panelEl.appendChild(counts);
+
+    const restricted = buildRestrictedLine(ctx.result.postFailures);
+    if (restricted) {
+      const restrictedEl = document.createElement('p');
+      restrictedEl.className = 'progress-text';
+      restrictedEl.id = 'review-restricted';
+      restrictedEl.textContent = restricted;
+      this.panelEl.appendChild(restrictedEl);
+    }
 
     const size = document.createElement('p');
     size.className = 'progress-text';

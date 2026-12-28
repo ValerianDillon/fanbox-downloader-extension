@@ -12,6 +12,7 @@ import { PostBodyInvalidError, type PostFailureCounts } from '../src/content/fan
 import {
   ALREADY_SAVED_HEADLINE,
   buildCompleteMessage,
+  buildRestrictedLine,
   buildReviewWarning,
   COMPLETE_HEADLINE,
   type CompleteMessageParams,
@@ -204,6 +205,37 @@ describe('選択画面の収集警告', () => {
       '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)\n取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)',
     );
   });
+
+  test('範囲外の投稿だけなら警告しない (取得の失敗ではないため)', () => {
+    expect(
+      buildReviewWarning({ ...base, postFailures: emptyPostFailures({ unavailable: 2, unavailableRestricted: 2 }) }),
+    ).toBeNull();
+  });
+
+  test('範囲外と本文なしがあるとき、警告には本文なしだけを出す', () => {
+    expect(
+      buildReviewWarning({
+        ...base,
+        postFailures: emptyPostFailures({ unavailable: 5, unavailableRestricted: 2, unavailableMissingBody: 3 }),
+      }),
+    ).toBe('収集で取得できなかったものがあります\n本文を取得できなかった投稿: 3 件');
+  });
+});
+
+describe('支援プランの範囲外などで閲覧できない投稿の行 (buildRestrictedLine)', () => {
+  test('範囲外が 0 件なら null', () => {
+    expect(buildRestrictedLine(emptyPostFailures())).toBeNull();
+  });
+
+  test('範囲外が 1 件以上なら保存の対象外である旨を添えて返す', () => {
+    expect(buildRestrictedLine(emptyPostFailures({ unavailable: 3, unavailableRestricted: 3 }))).toBe(
+      '支援プランの範囲外などで閲覧できない投稿: 3 件 (保存の対象外です)',
+    );
+  });
+
+  test('本文なしだけでは返さない', () => {
+    expect(buildRestrictedLine(emptyPostFailures({ unavailable: 2, unavailableMissingBody: 2 }))).toBeNull();
+  });
 });
 
 /**
@@ -276,6 +308,24 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     expect(message).toContain('今回の保存分は次回の差分判定に反映されません');
   });
 
+  test('完了画面の行は 見出し、失敗、範囲外、省いた件数、履歴の失敗 の順に並ぶ', () => {
+    const message = buildCompleteMessage({
+      ...base,
+      postFailures: emptyPostFailures({ unavailable: 4, unavailableMissingBody: 3, unavailableRestricted: 1 }),
+      skippedByHistoryCount: 2,
+      historyError: '記録に失敗',
+    });
+    expect(message).toBe(
+      [
+        PARTIAL_FILE_FAILURE_HEADLINE,
+        '本文を取得できなかった投稿: 3 件',
+        '支援プランの範囲外などで閲覧できない投稿: 1 件 (保存の対象外です)',
+        '前回保存済みのため取得を省いた投稿: 2 件',
+        '保存済みの記録を更新できませんでした: 記録に失敗 (今回の保存分は次回の差分判定に反映されません)',
+      ].join('\n'),
+    );
+  });
+
   test('失敗ゼロ・非中断は COMPLETE_HEADLINE のみ (従来どおり)', () => {
     expect(buildCompleteMessage(base)).toBe(COMPLETE_HEADLINE);
   });
@@ -285,10 +335,33 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
   // 変える。以前は failedFileCount のみを見ていたため、本文に欠落の行があるのに
   // 見出しが「完了しました」のままになる矛盾があった。
 
-  test('本文を利用できなかった投稿のみ: 見出しが一部取得できませんでしたに変わる', () => {
-    const message = buildCompleteMessage({ ...base, postFailures: emptyPostFailures({ unavailable: 2 }) });
+  test('本文を取得できなかった投稿のみ: 見出しが一部取得できませんでしたに変わる', () => {
+    const message = buildCompleteMessage({
+      ...base,
+      postFailures: emptyPostFailures({ unavailable: 2, unavailableMissingBody: 2 }),
+    });
+    expect(message).toBe(`${PARTIAL_FILE_FAILURE_HEADLINE}\n本文を取得できなかった投稿: 2 件`);
+  });
+
+  test('範囲外の投稿のみ: 見出しは COMPLETE_HEADLINE のまま範囲外の行を出す', () => {
+    const message = buildCompleteMessage({
+      ...base,
+      postFailures: emptyPostFailures({ unavailable: 2, unavailableRestricted: 2 }),
+    });
+    expect(message).toBe(`${COMPLETE_HEADLINE}\n支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)`);
+  });
+
+  test('範囲外と本文なしの両方: それぞれの件数を別の行に出す', () => {
+    const message = buildCompleteMessage({
+      ...base,
+      postFailures: emptyPostFailures({ unavailable: 5, unavailableRestricted: 2, unavailableMissingBody: 3 }),
+    });
     expect(message).toBe(
-      `${PARTIAL_FILE_FAILURE_HEADLINE}\n本文を利用できなかった投稿: 2 件 (閲覧権限または支援プランの範囲外など)`,
+      [
+        PARTIAL_FILE_FAILURE_HEADLINE,
+        '本文を取得できなかった投稿: 3 件',
+        '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
+      ].join('\n'),
     );
   });
 
@@ -324,14 +397,19 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     const message = buildCompleteMessage({
       aborted: false,
       addedPostCount: 1,
-      postFailures: emptyPostFailures({ unavailable: 1, unsupported: 2, apiFailed: 3 }),
+      postFailures: emptyPostFailures({
+        unavailable: 1,
+        unavailableMissingBody: 1,
+        unsupported: 2,
+        apiFailed: 3,
+      }),
       failedPageCount: 4,
       failedFileCount: 5,
     });
     expect(message).toBe(
       [
         PARTIAL_FILE_FAILURE_HEADLINE,
-        '本文を利用できなかった投稿: 1 件 (閲覧権限または支援プランの範囲外など)',
+        '本文を取得できなかった投稿: 1 件',
         '未対応の本文形式: 2 件 (拡張機能の更新が必要な可能性があります)',
         'API 通信に失敗した投稿: 3 件 (時間を置いて再試行してください)',
         '取得できなかった一覧ページ: 4 ページ (欠落した投稿数は不明)',
@@ -377,13 +455,13 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     const message = buildCompleteMessage({
       aborted: true,
       addedPostCount: 1,
-      postFailures: emptyPostFailures({ unavailable: 9 }),
+      postFailures: emptyPostFailures({ unavailable: 9, unavailableMissingBody: 9 }),
       failedPageCount: 3,
       failedFileCount: 0,
     });
     expect(message).toBe(
       `${PARTIAL_DOWNLOAD_MESSAGE}\n` +
-        '本文を利用できなかった投稿: 9 件 (閲覧権限または支援プランの範囲外など)\n' +
+        '本文を取得できなかった投稿: 9 件\n' +
         '取得できなかった一覧ページ: 3 ページ (欠落した投稿数は不明)',
     );
   });
@@ -404,7 +482,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     const message = buildCompleteMessage({
       aborted: true,
       addedPostCount: 1,
-      postFailures: emptyPostFailures({ unavailable: 1 }),
+      postFailures: emptyPostFailures({ unavailable: 1, unavailableMissingBody: 1 }),
       failedPageCount: 2,
       failedFileCount: 3,
       stoppedReason: 'rate-limit-exhausted',
@@ -413,7 +491,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
       [
         RATE_LIMIT_EXHAUSTED_HEADLINE,
         PARTIAL_DOWNLOAD_MESSAGE,
-        '本文を利用できなかった投稿: 1 件 (閲覧権限または支援プランの範囲外など)',
+        '本文を取得できなかった投稿: 1 件',
         '取得できなかった一覧ページ: 2 ページ (欠落した投稿数は不明)',
         '取得できなかったファイル: 3 件 (カバー画像含む。時間を置いて再試行してください)',
       ].join('\n'),
@@ -443,14 +521,45 @@ describe('Issue #14: 登録できた投稿が 0 件の場合 (buildCompleteMessa
     const message = buildCompleteMessage({
       aborted: false,
       addedPostCount: 0,
-      postFailures: emptyPostFailures({ unavailable: 3, unsupported: 1 }),
+      postFailures: emptyPostFailures({ unavailable: 3, unavailableMissingBody: 3, unsupported: 1 }),
       failedPageCount: 0,
       failedFileCount: 0,
     });
     expect(message).toBe(
       `${NOTHING_SAVED_HEADLINE}\n` +
-        '本文を利用できなかった投稿: 3 件 (閲覧権限または支援プランの範囲外など)\n' +
+        '本文を取得できなかった投稿: 3 件\n' +
         '未対応の本文形式: 1 件 (拡張機能の更新が必要な可能性があります)',
+    );
+  });
+
+  test('addedPostCount が 0 で範囲外だけなら NOTHING_SAVED_HEADLINE と範囲外の行を出す', () => {
+    const message = buildCompleteMessage({
+      aborted: false,
+      addedPostCount: 0,
+      postFailures: emptyPostFailures({ unavailable: 2, unavailableRestricted: 2 }),
+      failedPageCount: 0,
+      failedFileCount: 0,
+    });
+    expect(message).toBe(
+      `${NOTHING_SAVED_HEADLINE}\n支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)`,
+    );
+  });
+
+  test('addedPostCount が 0 で保存済みを省き失敗が無く範囲外があるなら ALREADY_SAVED_HEADLINE と範囲外・省いた行を出す', () => {
+    const message = buildCompleteMessage({
+      aborted: false,
+      addedPostCount: 0,
+      skippedByHistoryCount: 3,
+      postFailures: emptyPostFailures({ unavailable: 2, unavailableRestricted: 2 }),
+      failedPageCount: 0,
+      failedFileCount: 0,
+    });
+    expect(message).toBe(
+      [
+        ALREADY_SAVED_HEADLINE,
+        '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
+        '前回保存済みのため取得を省いた投稿: 3 件',
+      ].join('\n'),
     );
   });
 
