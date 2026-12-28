@@ -302,8 +302,10 @@ test('登録できた投稿が 0 件のとき ZIP を生成せず保存しない
     expect(state.failedFileCount, 'ZIP フェーズの集計が publish された (downloadAsZip に入ってしまった)').toBeNull();
     expect(state.fetchedUrls, 'ZIP フェーズのファイル取得が発生した').toBeNull();
 
-    const resultText = await overlay.locator('.result-text').textContent();
-    expect(resultText, '完了画面に非保存の理由が表示されていない').toBeTruthy();
+    await expect(overlay.locator('.result-text')).toHaveText(
+      '保存できる投稿がなかったため ZIP を保存しませんでした\n' +
+        '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
+    );
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
   } finally {
