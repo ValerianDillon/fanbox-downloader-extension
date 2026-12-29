@@ -10,7 +10,7 @@
     "lint:ci": "biome ci --error-on-warnings .",
     "typecheck": "tsc --noEmit",
     "test": "sh -c 'bun test --parallel \"${@:-test}\"' --",
-    "test:smoke": "bun run build:test && playwright test"
+    "test:smoke": "bun run build:test && playwright install --no-shell chromium && playwright test"
   },
   "repository": {
     "type": "git",
