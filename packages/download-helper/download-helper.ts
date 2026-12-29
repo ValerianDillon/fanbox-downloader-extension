@@ -1774,14 +1774,6 @@ export class FileObject {
 }
 
 /**
- * BlobPart 配列を Uint8Array に変換する
- */
-async function toUint8Array(parts: BlobPart[]): Promise<Uint8Array<ArrayBuffer>> {
-  const blob = new Blob(parts);
-  return new Uint8Array(await blob.arrayBuffer());
-}
-
-/**
  * 実際のダウンロードで使う ZIP64 対応 writer。
  *
  * 4 GiB を超えた時点で ZIP64 へ自動移行できる zip.js を使う。
@@ -1803,16 +1795,11 @@ class Zip64StreamWriter {
     });
   }
 
-  async addFile(name: string, data: Uint8Array, date?: Date): Promise<void> {
-    const readable = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(data);
-        controller.close();
-      },
-    });
+  /** 添付は数 GiB になりうるので、`arrayBuffer()` で全体を読み込まず stream のまま渡す */
+  async addFile(name: string, data: Blob, date?: Date): Promise<void> {
     await this.writer.add(
       name,
-      { readable, size: data.length },
+      { readable: data.stream(), size: data.size },
       {
         level: 0,
         ...zipDateOptions(date),
@@ -2581,12 +2568,12 @@ export class DownloadHelper {
 
     // createWritable() 以降の ZIP 生成処理全体を try/catch で囲む。fetchFile / log / progress / remainTime は
     // 呼び出し側が渡すコールバックであり、これらが例外を投げても writable が未 close のまま残らないようにする
-    // (toUint8Array 内の Blob.arrayBuffer や zip.addFile も同様に投げうる)。
+    // (zip.addFile も Blob の読み出しと書き込みの失敗で投げうる)。
     try {
       const { fetchFile } = options;
 
-      const enqueue = async (fileBits: BlobPart[], path: string, date?: Date) => {
-        await zip.addFile(`${encodedId}/${path}`, await toUint8Array(fileBits), date);
+      const enqueue = async (data: Blob, path: string, date?: Date) => {
+        await zip.addFile(`${encodedId}/${path}`, data, date);
       };
 
       const parsePublishedDate = (iso?: string): Date | undefined => {
@@ -2636,10 +2623,14 @@ export class DownloadHelper {
       await zip.addDirectory(`${encodedId}/`, rootDate);
       // ルートhtml もルートディレクトリと同じ rootDate を与える (date 省略時は DOS date 0 となり、
       // 展開時に 1980-01-01 より前の不正な日時になるため)
-      await enqueue([this.createRootHtmlFromPosts(downloadObj)], 'index.html', rootDate);
+      await enqueue(new Blob([this.createRootHtmlFromPosts(downloadObj)]), 'index.html', rootDate);
       // 選択条件と、含めた / 除外した対象の記録。info JSON (FANBOX の投稿メタデータ) とは
       // 出所が違うので混ぜない
-      await enqueue([JSON.stringify(toCanonicalManifest(manifest), null, 2)], 'download-manifest.json', rootDate);
+      await enqueue(
+        new Blob([JSON.stringify(toCanonicalManifest(manifest), null, 2)]),
+        'download-manifest.json',
+        rootDate,
+      );
       // 投稿処理
       let postCount = 0;
       postLoop: for (const [postIndex, post] of downloadObj.posts.entries()) {
@@ -2656,13 +2647,13 @@ export class DownloadHelper {
         await zip.addDirectory(`${encodedId}/${plan.directory}/`, postDate);
         // 投稿メタデータは本文を選ばなかった場合も保存する。
         await enqueue(
-          [createPostMetadata(downloadObj, post, manifest.posts[postIndex])],
+          new Blob([createPostMetadata(downloadObj, post, manifest.posts[postIndex])]),
           `${plan.directory}/${plan.metadataFileName}`,
           postDate,
         );
         if (post.bodyIncluded) {
           await enqueue(
-            [this.createHtmlFromBody(post.originalName, post.htmlText)],
+            new Blob([this.createHtmlFromBody(post.originalName, post.htmlText)]),
             `${plan.directory}/index.html`,
             postDate,
           );
@@ -2673,7 +2664,7 @@ export class DownloadHelper {
           log(`download ${coverName}`);
           const blob = await fetchFile(post.cover.url, coverName, { kind: 'cover' });
           if (blob) {
-            await enqueue([blob], `${plan.directory}/${coverName}`, postDate);
+            await enqueue(blob, `${plan.directory}/${coverName}`, postDate);
             writtenFileCount++;
             recordAsset(`${postIndex}:cover`, 'written');
           } else if (options.signal?.aborted) {
@@ -2699,7 +2690,7 @@ export class DownloadHelper {
           log(`download ${fileName} (${++fileCount}/${post.files.length})`);
           const blob = await fetchFile(file.url, fileName, { kind: 'file' });
           if (blob) {
-            await enqueue([blob], `${plan.directory}/${fileName}`, postDate);
+            await enqueue(blob, `${plan.directory}/${fileName}`, postDate);
             writtenFileCount++;
             recordAsset(`${postIndex}:file:${fileIndex}`, 'written');
           } else if (options.signal?.aborted) {

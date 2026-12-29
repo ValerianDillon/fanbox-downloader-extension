@@ -2978,6 +2978,128 @@ describe('DownloadHelper.downloadZip', () => {
     });
   });
 
+  // 添付は数 GiB になりうるので、Blob のまま stream で zip.js に渡す。
+  describe('添付の ZIP への書き込み', () => {
+    // zip.js の 64 KiB の区切りをまたぎ、端数が残る大きさ
+    const largeData = Uint8Array.from({ length: 3 * 1024 * 1024 + 7 }, (_, i) => (i * 31 + (i >>> 16)) & 0xff);
+    const ENTRY = 'creator-id/post1/a.png';
+
+    function readStoredEntry(buf: Uint8Array, name: string): { data: Uint8Array; crc32: number } {
+      const entry = parseCentralDirectory(buf).byName.get(name);
+      if (entry === undefined) throw new Error(`テスト対象の ZIP エントリがありません: ${name}`);
+      const offset = entry.localHeaderOffset;
+      const start = offset + 30 + readUint16(buf, offset + 26) + readUint16(buf, offset + 28);
+      const end = start + entry.compressedSize;
+      // local header は data descriptor を使うので、CRC は descriptor から読む
+      return { data: buf.subarray(start, end), crc32: readUint32(buf, end + 4) };
+    }
+
+    function run(
+      fetchFile: DownloadZipOptions['fetchFile'],
+      options: { signal?: AbortSignal; onWrite?: (written: number) => void } = {},
+    ) {
+      const mock = new MockWritableStream();
+      let written = 0;
+      const handle = {
+        async createWritable() {
+          return {
+            write: async (data: Uint8Array) => {
+              written += data.length;
+              options.onWrite?.(written);
+              await mock.write(data);
+            },
+            close: () => mock.close(),
+            abort: (reason?: unknown) => mock.abort(reason),
+          } as unknown as FileSystemWritableFileStream;
+        },
+      } as unknown as FileSystemFileHandle;
+      const result = helper.downloadZip(
+        createValidObj(),
+        () => {},
+        () => {},
+        () => {},
+        { handle, fetchFile, signal: options.signal },
+      );
+      return { mock, result };
+    }
+
+    test('添付の全体を配列に読み込まず、複数の chunk にわたる内容と CRC をそのまま書く', async () => {
+      const arrayBuffer = spyOn(Blob.prototype, 'arrayBuffer');
+      try {
+        const { mock, result } = run(async () => new Blob([largeData]));
+        await result;
+
+        expect(arrayBuffer).not.toHaveBeenCalled();
+        const entry = readStoredEntry(mock.toBuffer(), ENTRY);
+        expect(Buffer.from(entry.data).equals(largeData)).toBe(true);
+        expect(entry.crc32).toBe(Bun.hash.crc32(largeData));
+      } finally {
+        arrayBuffer.mockRestore();
+      }
+    });
+
+    test('空の添付は、大きさ 0 のエントリにする', async () => {
+      const { mock, result } = run(async () => new Blob([]));
+
+      expect((await result).writtenFileCount).toBe(2);
+      expect(mock.closed).toBe(true);
+      const entry = readStoredEntry(mock.toBuffer(), ENTRY);
+      expect(entry.data.length).toBe(0);
+    });
+
+    test('添付の読み出しが途中で失敗したら、その例外を投げて writable を abort し close しない', async () => {
+      const readError = new Error('read failed');
+      class BrokenBlob extends Blob {
+        override stream(): ReturnType<Blob['stream']> {
+          let pulls = 0;
+          return new ReadableStream<Uint8Array<ArrayBuffer>>({
+            pull(controller) {
+              if (pulls++ === 0) controller.enqueue(new Uint8Array(128 * 1024));
+              else controller.error(readError);
+            },
+          }) as ReturnType<Blob['stream']>;
+        }
+      }
+      const { mock, result } = run(async () => new BrokenBlob([largeData]));
+
+      await expect(result).rejects.toBe(readError);
+      expect(mock.aborted).toBe(true);
+      expect(mock.closed).toBe(false);
+    });
+
+    test('添付の書き込みが途中で失敗したら、その例外を投げて writable を abort し close しない', async () => {
+      const writeError = new Error('disk full');
+      const { mock, result } = run(async () => new Blob([largeData]), {
+        onWrite: (written) => {
+          if (written > 1024 * 1024) throw writeError;
+        },
+      });
+
+      await expect(result).rejects.toBe(writeError);
+      expect(mock.aborted).toBe(true);
+      expect(mock.closed).toBe(false);
+    });
+
+    test('添付の書き込み中に中断されたら、そのエントリを書き終えて ZIP を閉じる', async () => {
+      const controller = new AbortController();
+      const { mock, result } = run(async () => new Blob([largeData]), {
+        signal: controller.signal,
+        onWrite: (written) => {
+          if (written > 1024 * 1024) controller.abort();
+        },
+      });
+
+      const summary = await result;
+      expect(summary.aborted).toBe(true);
+      expect(summary.writtenFileCount).toBe(1);
+      expect(summary.assets.map((it) => it.outcome)).toEqual(['written', 'skipped']);
+      expect(mock.closed).toBe(true);
+      const buf = mock.toBuffer();
+      expect(Buffer.from(readStoredEntry(buf, ENTRY).data).equals(largeData)).toBe(true);
+      expect(parseCentralDirectory(buf).byName.has('creator-id/post2/b.png')).toBe(false);
+    });
+  });
+
   /**
    * showSaveFilePicker は解決した時点で対象ファイルの中身を空にする。
    * 利用側が自分で picker を呼ぶ場合、入力の不備をその前に検出できなければ、
