@@ -206,7 +206,6 @@ describe('fetchMediaViaPort', () => {
 
   test.each([
     ['ETag', { etag: '"v1"' }, { etag: '"v2"' }],
-    ['Last-Modified', { lastModified: 'Mon' }, { lastModified: 'Tue' }],
     // RFC 9110 §15.3.7 では、206 でも ETag を省けない
     ['ETag の有無', { etag: '"v1"' }, {}],
   ])('206 の %s が最初の応答と違えば、長さが合っても続きをつなげない (差し替わった本文を混ぜないため)', async (_name, first, second) => {
@@ -276,17 +275,37 @@ describe('fetchMediaViaPort', () => {
     expect(ports.map((p) => p.request?.ifRange)).toEqual([null, '"abc"']);
   });
 
-  test('引用符の無い ETag は If-Range に使わず、ほかの validator が無ければ先頭から取り直す', async () => {
+  test.each([
+    null,
+    'W/"abc"',
+    'abc',
+    '"abc',
+    '"a", "b"',
+    '"a b"',
+  ])('強い ETag がない場合は更新日時が同じでも先頭から取り直す (ETag: %s)', async (etag) => {
     const body = bytesOf(1000);
-    const { connect, ports } = fakeConnect((_req, server) => {
-      server.send(head({ ok: true, status: 200, contentLength: body.length, etag: 'abc' }));
+    const lastModified = 'Wed, 21 Oct 2015 07:28:00 GMT';
+    const { connect, ports } = fakeConnect((req, server) => {
       if (ports.length === 1) {
-        server.send({ type: 'chunk', data: b64(body.subarray(0, 400)) });
+        server.send(head({ ok: true, status: 200, contentLength: body.length, etag, lastModified }));
+        server.send({ type: 'chunk', data: b64(new Uint8Array(400).fill(42)) });
         server.drop();
         return;
       }
-      server.send({ type: 'chunk', data: b64(body) });
-      server.send({ type: 'end', bytes: body.length });
+      const offset = req.offset;
+      const contentRange = offset ? 'bytes 400-999/1000' : null;
+      server.send(
+        head({
+          ok: true,
+          status: offset ? 206 : 200,
+          contentLength: body.length - offset,
+          contentRange,
+          etag,
+          lastModified,
+        }),
+      );
+      server.send({ type: 'chunk', data: b64(body.subarray(offset)) });
+      server.send({ type: 'end', bytes: body.length - offset });
     });
     const result = await fetchMediaViaPort(URL_, undefined, { connect });
     expect(await blobBytes(result)).toEqual(body);
@@ -295,25 +314,6 @@ describe('fetchMediaViaPort', () => {
       [0, null],
     ]);
   });
-
-  test('weak ETag (W/) は If-Range に使えないので Last-Modified にフォールバックする (RFC 9110 §13.1.5)', async () => {
-    const body = bytesOf(1000);
-    const { connect, ports } = fakeConnect((req, server) => {
-      if (req.offset === 0) {
-        server.send(head({ ok: true, status: 200, contentLength: body.length, etag: 'W/"abc"', lastModified: 'Mon' }));
-        server.send({ type: 'chunk', data: b64(body.subarray(0, 400)) });
-        server.drop();
-        return;
-      }
-      server.send(head({ ok: true, status: 206, contentLength: 600, contentRange: `bytes 400-999/${body.length}` }));
-      server.send({ type: 'chunk', data: b64(body.subarray(400)) });
-      server.send({ type: 'end', bytes: 600 });
-    });
-    const result = await fetchMediaViaPort(URL_, undefined, { connect });
-    expect(await blobBytes(result)).toEqual(body);
-    expect(ports[1].request?.ifRange).toBe('Mon');
-  });
-
   test('validator が全く無ければ Range 再開せず、受信済みを捨てて先頭から取り直す (世代混在を防ぐ)', async () => {
     // validator が無い状態で Range 再開すると、切断中に同じ長さの別データへ差し替わったとき
     // 旧 prefix + 新 suffix を結合してしまう (Codex R2 #1)。validator 無しなら先頭から取り直す
@@ -481,28 +481,6 @@ describe('fetchMediaViaPort', () => {
     const result = await fetchMediaViaPort(URL_, undefined, { connect });
     expect(result?.blob).toBeNull();
     expect(result?.status).toBe(206);
-  });
-
-  test('ETag が無ければ Last-Modified を If-Range に使う', async () => {
-    const body = bytesOf(500);
-    const { connect, ports } = fakeConnect((req, server) => {
-      if (req.offset === 0) {
-        server.send(
-          head({ ok: true, status: 200, contentLength: body.length, lastModified: 'Wed, 21 Oct 2015 07:28:00 GMT' }),
-        );
-        server.send({ type: 'chunk', data: b64(body.subarray(0, 200)) });
-        server.drop();
-        return;
-      }
-      server.send(
-        head({ ok: true, status: 206, etag: '"v"', contentLength: 300, contentRange: `bytes 200-499/${body.length}` }),
-      );
-      server.send({ type: 'chunk', data: b64(body.subarray(200)) });
-      server.send({ type: 'end', bytes: 300 });
-    });
-    const result = await fetchMediaViaPort(URL_, undefined, { connect });
-    expect(await blobBytes(result)).toEqual(body);
-    expect(ports[1].request?.ifRange).toBe('Wed, 21 Oct 2015 07:28:00 GMT');
   });
 
   test('head を受け取る前の切断 (受信 0 バイト) は再開せず通信失敗 (status 0) として返す', async () => {

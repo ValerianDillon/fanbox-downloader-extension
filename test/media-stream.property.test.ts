@@ -288,7 +288,7 @@ describe('分割転送の両側をつないだ性質', () => {
           const canResume =
             server.supportsRange &&
             !server.compressed &&
-            (server.validator === 'etag' || server.validator === 'last-modified') &&
+            server.validator === 'etag' &&
             (server.sendsContentLength || server.sendsTotal);
           if (!canResume || fetchSignals.length === 1) return;
           resumed++;
