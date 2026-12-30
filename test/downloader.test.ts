@@ -856,8 +856,8 @@ describe('メディアの並列取得', () => {
 
   // FANBOX への要求の頻度は、共有層の待ちと次の取得の開始の前後関係で決まる
   test.each([
-    [1, ['a', 'b', 'sleep', 'c', 'sleep', 'd', 'sleep', 'e', 'sleep']],
-    [3, ['a', 'b', 'c', 'd', 'sleep', 'e', 'sleep', 'sleep', 'sleep']],
+    [1, ['a', 'b', 'sleep', 'wake', 'c', 'sleep', 'wake', 'd', 'sleep', 'wake', 'e', 'sleep', 'wake']],
+    [3, ['a', 'b', 'c', 'd', 'sleep', 'wake', 'e', 'sleep', 'wake', 'sleep', 'wake', 'sleep', 'wake']],
   ])('並列数 %i で、残りの要求は共有層の待ちを挟んで始まる', async (concurrency, expected) => {
     const files = ['a', 'b', 'c', 'd', 'e'].map((name) => ({
       url: `https://example.test/${name}`,
@@ -873,9 +873,12 @@ describe('メディアの並列取得', () => {
       posts: [{ originalName: 'p', encodedName: 'p', informationText: '{}', htmlText: '', files, tags: [] }],
     });
     const events: string[] = [];
+    // 待ちはすぐに終わらせない。共有層が待たずに先へ進むと、次の取得が 'wake' より前に始まる
     const utils = Object.assign(new DownloadUtils(), {
       sleep: async () => {
         events.push('sleep');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        events.push('wake');
       },
     });
     const fetchFile = createConcurrentFetchFile(
