@@ -853,6 +853,51 @@ describe('メディアの並列取得', () => {
     for (const resolve of pending) resolve();
     await first;
   });
+
+  // FANBOX への要求の頻度は、共有層の待ちと次の取得の開始の前後関係で決まる
+  test.each([
+    [1, ['a', 'b', 'sleep', 'c', 'sleep', 'd', 'sleep', 'e', 'sleep']],
+    [3, ['a', 'b', 'c', 'd', 'sleep', 'e', 'sleep', 'sleep', 'sleep']],
+  ])('並列数 %i で、残りの要求は共有層の待ちを挟んで始まる', async (concurrency, expected) => {
+    const files = ['a', 'b', 'c', 'd', 'e'].map((name) => ({
+      url: `https://example.test/${name}`,
+      originalName: name,
+      encodedName: name,
+    }));
+    const json = withManifest({
+      id: 'u',
+      url: '#main',
+      tags: [],
+      postCount: 1,
+      fileCount: files.length,
+      posts: [{ originalName: 'p', encodedName: 'p', informationText: '{}', htmlText: '', files, tags: [] }],
+    });
+    const events: string[] = [];
+    const utils = Object.assign(new DownloadUtils(), {
+      sleep: async () => {
+        events.push('sleep');
+      },
+    });
+    const fetchFile = createConcurrentFetchFile(
+      json,
+      async (url) => {
+        events.push(url.replace('https://example.test/', ''));
+        return new Blob(['x']);
+      },
+      concurrency,
+      new AbortController().signal,
+    );
+    const writable = new MockWritableStream();
+    await new DownloadHelper(utils).downloadZip(
+      json,
+      () => {},
+      () => {},
+      () => {},
+      { handle: { createWritable: async () => writable } as unknown as FileSystemFileHandle, fetchFile },
+    );
+
+    expect(events).toEqual(expected);
+  });
 });
 
 describe('ダウンロード進捗ログの表示', () => {

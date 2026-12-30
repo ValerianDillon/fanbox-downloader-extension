@@ -2872,6 +2872,58 @@ describe('DownloadHelper.downloadZip', () => {
         { url: 'https://example.com/p2-file.png', kind: 'file' },
       ]);
     });
+
+    /** 取得と待機を呼ばれた順に並べる */
+    async function fetchAndSleepOrder(obj: DownloadJsonObj, value: Blob | null): Promise<string[]> {
+      const events: string[] = [];
+      const recordingUtils = Object.assign(new DownloadUtils(), {
+        sleep: async (ms: number) => {
+          events.push(`sleep ${ms}`);
+        },
+      });
+      await runDownloadZip(
+        obj,
+        {
+          fetchFile: async (url) => {
+            events.push(url.replace('https://example.com/', ''));
+            return value;
+          },
+        },
+        new DownloadHelper(recordingUtils),
+      );
+      return events;
+    }
+
+    test.each([
+      ['書けた', new Blob([new Uint8Array([1])])],
+      ['取得に失敗した', null],
+    ])('添付ごとの待機は、後に取得が無い最後の添付だけ省く (%s 場合)', async (_label, value) => {
+      expect(await fetchAndSleepOrder(createObjWithCovers(), value)).toEqual([
+        'p1-cover.png',
+        'p1-file.png',
+        'sleep 100',
+        'p2-cover.png',
+        'p2-file.png',
+      ]);
+    });
+
+    test('最後の添付の後にカバーの取得が続くなら、待機を残す', async () => {
+      const [first, second] = createObjWithCovers().posts;
+      const obj = withManifest({
+        posts: [first, { ...second, files: [] }],
+        id: 'creator-id',
+        url: 'https://example.com',
+        tags: [],
+        fileCount: 1,
+        postCount: 2,
+      });
+      expect(await fetchAndSleepOrder(obj, new Blob([new Uint8Array([1])]))).toEqual([
+        'p1-cover.png',
+        'p1-file.png',
+        'sleep 100',
+        'p2-cover.png',
+      ]);
+    });
   });
 
   // ----------------------------------------------------------
