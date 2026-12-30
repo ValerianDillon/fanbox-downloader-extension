@@ -62,7 +62,7 @@ export type MediaStreamRequest = {
    */
   offset: number;
   /**
-   * 再開時に付ける `If-Range` の値 (初回応答の ETag または Last-Modified)。offset > 0 のときのみ意味を持つ。
+   * 再開時に付ける `If-Range` の値 (直近の 200 応答の強い ETag)。offset > 0 のときのみ意味を持つ。
    * 切断中に同じ URL の中身が差し替わっていた場合、サーバは 206 ではなく 200 (全体) を返すため、
    * content script 側が受信済みを捨てて取り直せる (旧本文の prefix と新本文の suffix を結合してしまうのを防ぐ)。
    */
@@ -81,7 +81,7 @@ export type MediaStreamHead = {
   contentRange: string | null;
   /** ETag ヘッダの生の値。再開時の `If-Range` に使う (representation validator) */
   etag: string | null;
-  /** Last-Modified ヘッダの生の値。ETag が無いときの `If-Range` フォールバックに使う */
+  /** Last-Modified ヘッダの生の値 */
   lastModified: string | null;
   /**
    * Content-Encoding ヘッダの生の値。非 identity のとき、fetch() の body は展開済みなのに

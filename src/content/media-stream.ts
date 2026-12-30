@@ -100,11 +100,9 @@ type StreamOutcome =
  * fetch を abort する (Issue #22 の受け入れ条件: キャンセル時に service worker 側の fetch も止まる)。
  * それ以外 (HTTP エラー、通信失敗、切断が続いて諦めた) は blob: null と観測済みの status を返す。
  *
- * 再開: 終端 (`end`) より前に Port が切れたら、受信済みバイト数を offset にして新しい Port で `start` を送る。
- * 初回応答の ETag / Last-Modified を `If-Range` として渡すため、切断中に中身が差し替わっていたら
- * サーバは 200 (全体) を返し、先頭から取り直す (旧本文 prefix + 新本文 suffix の結合を防ぐ)。
- * `If-Range` を無視して 206 を返すサーバや中継に備え、206 の validator も突き合わせる。
- * - 206 かつ Content-Range が要求 offset と、validator が `If-Range` と一致 (Last-Modified は無くてもよい) → 続きとして受け取り、Content-Range の total を全体長に採用する
+ * 切断時は強い ETag がある場合だけ受信済みバイト数を offset にし、ETag を If-Range に指定する。
+ * 更新日時は同じ秒に差し替わったファイルを区別できないため、強い ETag がなければ先頭から取り直す。
+ * - 206 で Content-Range の開始位置と強い ETag が要求に一致すれば続きを受け取る
  * - 200 (サーバが Range を無視 / If-Range 不一致) → 受信済みのぶんを捨てて先頭から受け直す
  * - 不一致な 206 → 失敗として上位の再試行に委ねる
  * - それ以外の成功 (204 等) → 受信済みのぶんを捨てて先頭から取り直す
@@ -135,7 +133,7 @@ export async function fetchMediaViaPort(
   let received = 0;
   /** 全体長 (不明なら null)。初回の Content-Length か 206 の Content-Range total から確定する */
   let expectedTotal: number | null = null;
-  /** 直近の応答の representation validator (strong ETag 優先、なければ Last-Modified)。再開時の If-Range に使う */
+  /** 再開時の If-Range に使う強い ETag */
   let validator: string | null = null;
   /** Range 再開が成立するか。非 identity Content-Encoding の応答では false (展開後バイト数で offset を数えられない) */
   let resumable = true;
@@ -227,16 +225,9 @@ export async function fetchMediaViaPort(
   }
 }
 
-/**
- * If-Range に使える representation validator を選ぶ。
- * strong ETag のみ使える (weak ETag `W/...` は If-Range に使えない。RFC 9110 §13.1.5)。
- * 引用符で始まらない値は ETag の形ではないので使わない。
- * strong ETag が無ければ Last-Modified を使う (サーバは exact match で判定する)。
- */
-function pickValidator(etag: string | null, lastModified: string | null): string | null {
-  if (typeof etag === 'string' && etag.startsWith('"')) return etag;
-  if (typeof lastModified === 'string' && lastModified.length > 0) return lastModified;
-  return null;
+/** RFC 9110 §8.8.3 の etagc では空白と二重引用符を使えない。 */
+function pickValidator(etag: string | null): string | null {
+  return typeof etag === 'string' && /^"[!#-~\x80-\xff]*"$/.test(etag) ? etag : null;
 }
 
 type StreamCallbacks = {
@@ -331,7 +322,7 @@ function streamOnce(
             );
             return;
           }
-          const respValidator = pickValidator(message.etag, message.lastModified);
+          const respValidator = pickValidator(message.etag);
           // fetch() の body は Content-Encoding を展開済みだが、Content-Length は符号化後の長さを指す。
           // 非 identity の応答では Content-Length を受信バイト数の照合に使えず、また Range は符号化表現に
           // 適用されるため、展開後バイト数で数えた offset での再開も成立しない。
@@ -356,11 +347,7 @@ function streamOnce(
                 (usableLength === null || usableLength === range.end - range.start + 1) &&
                 !(range.total !== null && expected !== null && range.total !== expected);
               // 部分応答をつなげるのは同じ representation のときだけ (RFC 9110 §15.3.7.3)。
-              // ETag は 206 でも必須なので、無ければ不一致とする。Last-Modified は If-Range への 206 では
-              // 省くのが望ましいとされているので、無いことは不一致に数えない (同 §15.3.7)
-              const changed = ifRange?.startsWith('"')
-                ? message.etag !== ifRange
-                : typeof message.lastModified === 'string' && message.lastModified !== ifRange;
+              const changed = ifRange === null || message.etag !== ifRange;
               if (!rangeOk || changed || !identityEncoding) {
                 // 非 identity の 206 も拒否する: offset は展開後バイト数で数えており、符号化表現に対する
                 // Range 応答とは対応しない。受信済みのぶんも捨てる (どこまでが正しいか分からないため)
