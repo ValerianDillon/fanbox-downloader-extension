@@ -1033,6 +1033,8 @@ export class OverlayController {
       error.className = 'review-error';
       error.textContent = `診断ログを操作できませんでした: ${errorMessage}`;
       section.appendChild(error);
+      // 状態は設定画面を開くたびに読むので、閉じた詳細設定の中で失敗しうる
+      section.closest('details')?.setAttribute('open', '');
     }
     // ほかのタブの記録が増えるたびに描き直すので、キーボードで操作している位置を保つ
     if (focusedId) this.shadowRoot.getElementById(focusedId)?.focus();

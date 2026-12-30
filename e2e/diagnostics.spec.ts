@@ -174,7 +174,8 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       }) as typeof area.get;
     });
     await page.locator('#fanbox-downloader-ext-fab button').click();
-    await openAdvancedSettings(overlay);
+    // 閉じた欄の中に失敗を隠さない
+    await expect(overlay.locator('#diagnostics .review-error')).toBeVisible();
     await expect(overlay.locator('#diagnostics .review-error')).toContainText('get failed');
     await expect(checkbox).toBeChecked({ indeterminate: true });
     await expect(checkbox).toBeDisabled();
