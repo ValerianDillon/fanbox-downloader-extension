@@ -53,6 +53,8 @@
   max-width: 100%;
   max-height: calc(100vh - 48px);
   overflow-y: auto;
+  /* Tab で移った先が、上に残る見出しに隠れないようにする。狭い窓では見出しが 2 行 (88px) になる */
+  scroll-padding-top: 88px;
   background: var(--surface);
   border-radius: 16px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15);
@@ -144,8 +146,13 @@
   right: -6px;
 }
 
+/* 低いパネルで全体がスクロールしても、動かすための見出しを残し、× を中身に重ねない */
 .overlay-panel h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   flex: none;
+  background: var(--surface);
   margin: 0;
   padding: 20px 64px 12px 24px;
   font-size: 18px;
@@ -318,6 +325,19 @@ input[type="checkbox"].switch:indeterminate::before {
 
 input[type="checkbox"].switch:disabled {
   opacity: 0.4;
+}
+
+/* 強制カラーでは背景色が消え、つまみの位置を見分けられない */
+@media (forced-colors: active) {
+  input[type="checkbox"].switch {
+    appearance: auto;
+    width: 16px;
+    height: 16px;
+  }
+
+  input[type="checkbox"].switch::before {
+    display: none;
+  }
 }
 
 :is(input[type="number"], input[type="search"], input[type="date"], select) {

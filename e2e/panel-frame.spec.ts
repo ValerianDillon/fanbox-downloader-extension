@@ -114,6 +114,15 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     // 中身をスクロールしても、動かすための見出しは残る
     await overlay.locator('.panel-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
     expectBox(await boxOf(heading), { y: 0 });
+    // 中身の欄が下限の高さに届くと、パネル全体がスクロールする。そのときも見出しは残る
+    await page.setViewportSize({ width: 320, height: 240 });
+    await expect.poll(async () => (await boxOf(frame)).height).toBe(240);
+    const scrolled = await overlay.locator('.overlay-panel').evaluate((el) => {
+      el.scrollTo(0, el.scrollHeight);
+      return el.scrollTop;
+    });
+    expect(scrolled).toBeGreaterThan(0);
+    expectBox(await boxOf(heading), { y: 0 });
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).height).toBe(850);
     expectBox(await boxOf(frame), reviewBox);
@@ -212,6 +221,12 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     expect(front).toBe('fanbox-downloader-ext-overlay');
     // 低くしたパネルの中を Shift+Tab で戻っても、移った先は見出しに隠れない
     await openAdvancedSettings(overlay);
+    // 強制カラーでは、スイッチのオンとオフを標準のチェックボックスで示す
+    const toggle = overlay.locator('.switch').first();
+    await expect(toggle).toHaveCSS('appearance', 'none');
+    await page.emulateMedia({ forcedColors: 'active' });
+    await expect(toggle).toHaveCSS('appearance', 'auto');
+    await page.emulateMedia({ forcedColors: 'none' });
     const opened = await boxOf(overlay.locator('.overlay-frame'));
     await drag(page, [600, opened.y + opened.height - 1], [600, opened.y + 239]);
     expectBox(await boxOf(overlay.locator('.overlay-frame')), { height: 240 });
