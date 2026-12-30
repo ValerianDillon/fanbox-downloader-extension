@@ -124,7 +124,9 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     await expect(list).toContainText(`#${POST_A_STUB.id}`);
     await overlay.getByRole('button', { name: '投稿情報の書き出し' }).click();
     // 開いた先のボタンは Tab の順で前にあるので、フォーカスを移す
-    await expect(overlay.getByRole('button', { name: 'ファイルに保存' })).toBeFocused();
+    const save = overlay.getByRole('button', { name: 'ファイルに保存' });
+    await expect(save).toBeFocused();
+    await expect(save).toHaveAccessibleDescription(/公開しないでください/);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       overlay.getByRole('button', { name: 'ファイルに保存' }).click(),

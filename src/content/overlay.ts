@@ -42,6 +42,7 @@ import {
   formatByteSize,
   hasSelectedContent,
   listExtensionOptions,
+  localDateKey,
   type PostDateField,
   postPageUrl,
   type ReviewSelection,
@@ -1163,9 +1164,11 @@ export class OverlayController {
     exportPanel.hidden = true;
     const exportNote = document.createElement('p');
     exportNote.className = 'review-note';
+    exportNote.id = 'review-export-note';
     exportNote.textContent = `選択に関わらず、集めた投稿 ${ctx.posts.length} 件すべてを書き出します。次回はこのファイルから、収集せずにこの画面を開けます。投稿本文と、画像やファイルの直接リンクが含まれるため、公開しないでください。`;
     const exportBtn = this.buildActionButton('ファイルに保存', () => this.exportCollectionFile(ctx));
     exportBtn.className = 'btn-secondary';
+    exportBtn.setAttribute('aria-describedby', exportNote.id);
     exportPanel.append(exportNote, exportBtn);
     // 狭いパネルで下端の操作が一覧の高さを奪わないよう、開いた説明は中身の側に置く
     body.appendChild(exportPanel);
@@ -1506,8 +1509,8 @@ export class OverlayController {
     label.appendChild(title);
     const meta = document.createElement('span');
     meta.className = 'review-post-meta';
-    const published = post.publishedDatetime?.slice(0, 10);
-    const updated = post.updatedDatetime?.slice(0, 10);
+    const published = localDateKey(post.publishedDatetime);
+    const updated = localDateKey(post.updatedDatetime);
     const facts = [
       ...(published ? [`公開 ${published}`] : []),
       ...(updated ? [`更新 ${updated}`] : []),
@@ -2034,13 +2037,19 @@ export class OverlayController {
           const logArea = this.shadowRoot.getElementById('dl-log');
           if (logArea) {
             const line = document.createElement('div');
-            line.textContent = formatDownloadLog(message);
             const post = this.shadowRoot.getElementById('dl-post');
             const current = this.shadowRoot.getElementById('dl-current');
             const started = describePostStart(message, prepared.json, startedPosts);
-            if (started !== null) startedPosts++;
+            line.textContent = started ?? formatDownloadLog(message);
             if (post && started !== null) post.textContent = started;
             if (current) current.textContent = started === null ? line.textContent : '';
+            if (started !== null) {
+              // 共有層の進捗は添付の数だけで進むので、添付が無いときは終えた投稿の数で示す
+              if (prepared.json.fileCount === 0) {
+                downloadProgress.onProgress((startedPosts * 100) / prepared.json.postCount);
+              }
+              startedPosts++;
+            }
             logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }

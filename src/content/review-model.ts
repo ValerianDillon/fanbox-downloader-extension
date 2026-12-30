@@ -158,7 +158,8 @@ export function countSelection(posts: readonly PostSummary[], selection: ReviewS
   return counts;
 }
 
-function localDateKey(value: string | undefined): string | null {
+/** 一覧の行の日付と絞り込みの日付を揃えるため、どちらもこれで現地の日付にする。 */
+export function localDateKey(value: string | undefined): string | null {
   if (value === undefined) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;

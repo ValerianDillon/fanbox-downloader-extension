@@ -123,6 +123,9 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     });
     expect(scrolled).toBeGreaterThan(0);
     expectBox(await boxOf(heading), { y: 0 });
+    // 狭くしても、絞り込みの欄などが横にはみ出さない
+    const overflow = await overlay.locator('.panel-body').evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBe(0);
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).height).toBe(850);
     expectBox(await boxOf(frame), reviewBox);

@@ -871,7 +871,6 @@ details[open] > summary::before {
 
   .review-date-filter {
     flex: 1 1 100%;
-    flex-wrap: nowrap;
     gap: 4px;
   }
 
@@ -880,7 +879,7 @@ details[open] > summary::before {
   }
 
   .review-date-filter > input {
-    flex: 1 1 0;
+    flex: 1 1 116px;
     min-width: 0;
   }
 }
