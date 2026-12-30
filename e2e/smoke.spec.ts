@@ -486,17 +486,27 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     const checkbox = (title: string) => row(title).locator('input[type="checkbox"]');
 
     const hiddenSelected = overlay.locator('#review-hidden-selected');
-    await expect(selectOnlyMatched).toBeHidden();
+    // 検索結果への操作は、絞り込んでいる間だけ出す
+    const matchedActions = [selectMatched, overlay.locator('#review-clear-matched'), selectOnlyMatched];
+    const expectMatchedActions = async (visible: boolean) => {
+      for (const action of matchedActions) {
+        await expect(action).toHaveCount(1);
+        await expect(action).toBeVisible({ visible });
+      }
+    };
+    await expectMatchedActions(false);
     await expect(hiddenSelected).toBeHidden();
 
     // 足す操作は、一致しない投稿の選択を残す
     await checkbox('バナナ').uncheck();
     await search.fill('バナナ');
     await expect(row('リンゴ')).toHaveCount(0);
+    await expectMatchedActions(true);
     await selectMatched.click();
     // 絞り込みで隠れていても保存される投稿の件数を示す
     await expect(hiddenSelected).toHaveText('表示していない投稿も 1 件選択中');
     await search.fill('');
+    await expectMatchedActions(false);
     await expect(hiddenSelected).toBeHidden();
     await expect(checkbox('リンゴ')).toBeChecked();
     await expect(checkbox('バナナ')).toBeChecked();

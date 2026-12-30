@@ -355,16 +355,6 @@ input[type="checkbox"].switch:disabled {
   border-color: var(--control-line);
 }
 
-/* 増減のボタンの幅だけ数字が右端からずれるので出さない。上下のキーでは増減できる */
-input[type="number"] {
-  appearance: textfield;
-}
-
-input[type="number"]::-webkit-inner-spin-button {
-  appearance: none;
-  margin: 0;
-}
-
 ::placeholder {
   color: var(--text-weak);
 }
@@ -405,7 +395,6 @@ label.setting-row {
 .setting-row input[type="number"] {
   flex: none;
   width: 96px;
-  text-align: right;
 }
 
 /* 削除に失敗した理由もボタンの中に出すので、長いときは折り返す */
@@ -875,8 +864,19 @@ details[open] > summary::before {
     margin-left: -8px;
   }
 
-  .review-date-filter > select {
+  /* 投稿の種類と日付を 1 行に収め、一覧の先頭が見える高さを残す */
+  .review-filter {
+    gap: 8px;
+  }
+
+  .review-date-filter {
     flex: 1 1 100%;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .review-date-filter > :is(select, input) {
+    padding: 0 4px;
   }
 
   .review-date-filter > input {
@@ -899,6 +899,11 @@ details[open] > summary::before {
 .review-export .review-note {
   flex: 1 1 240px;
   color: var(--text-sub);
+}
+
+.review-export .btn-secondary {
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  background: var(--surface);
 }
 
 .btn-link[aria-expanded="true"] {

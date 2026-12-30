@@ -48,7 +48,7 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
 
     const log = overlay.locator('#dl-log');
     const lines = log.locator('> div');
-    await expect(lines.first()).toHaveText('ZIP 作成開始: @testcreator / 投稿 2 件 / 添付 2 件');
+    await expect(lines.first()).toHaveText('ZIP 作成開始: @testcreator / 投稿 2 件 / ファイル 2 件');
     await lines.first().evaluate((el) => el.setAttribute('data-first', '1'));
     // この fixture の行数ではあふれないので、欄を低くして末尾への追従を見る
     await log.evaluate((el: HTMLElement) => {

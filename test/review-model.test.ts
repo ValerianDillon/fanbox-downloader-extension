@@ -228,7 +228,7 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 0,
       }),
-    ).toBe('メディアファイルなし (投稿本文と post.json を保存)');
+    ).toBe('画像・添付ファイルなし (投稿本文と post.json を保存)');
   });
 
   test('サイズの分かる分と分からない件数を分けて示し、合計を断定しない', () => {
@@ -267,7 +267,7 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 0,
       }),
-    ).toBe('投稿 3 件、本文 2 件、添付 5 件、カバー 2 件');
+    ).toBe('投稿 3 件、本文 2 件、ファイル 5 件、カバー 2 件');
     expect(describeMatchedCount(37, 37, false)).toBe('投稿 37 件');
     expect(describeMatchedCount(8, 37, true)).toBe('投稿 37 件中 8 件を表示');
   });

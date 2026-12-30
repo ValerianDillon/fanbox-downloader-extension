@@ -183,10 +183,26 @@ export type DownloadProgress = {
   onRemainTime: (time: string) => void;
 };
 
+/**
+ * 共有層の進捗ログが次の投稿の開始を表すなら、その表示を返す。違えば null。
+ *
+ * 書式だけで見分けると、`download ` で始まる題名の投稿がファイルの取得に見える。
+ * @param startedPosts すでに始まった投稿の数
+ */
+export function describePostStart(
+  message: string,
+  { posts, postCount }: Pick<DownloadJsonObj, 'posts' | 'postCount'>,
+  startedPosts: number,
+): string | null {
+  const name = posts[startedPosts]?.originalName;
+  const position = `${startedPosts + 1}/${postCount}`;
+  return name !== undefined && message === `${name} (${position})` ? `投稿 ${position}: ${name}` : null;
+}
+
 /** 共有層の短い進捗ログを、対象と段階が分かる表示へ整える。 */
 export function formatDownloadLog(message: string): string {
   const start = /^@(.+) 投稿:(\d+) ファイル:(\d+)$/u.exec(message);
-  if (start) return `ZIP 作成開始: @${start[1]} / 投稿 ${start[2]} 件 / 添付 ${start[3]} 件`;
+  if (start) return `ZIP 作成開始: @${start[1]} / 投稿 ${start[2]} 件 / ファイル ${start[3]} 件`;
   const post = /^(.*) \((\d+)\/(\d+)\)$/u.exec(message);
   if (post && !post[1].startsWith('download ')) return `投稿 ${post[2]}/${post[3]}: ${post[1]}`;
   const file = /^download (.*) \((\d+)\/(\d+)\)$/u.exec(message);

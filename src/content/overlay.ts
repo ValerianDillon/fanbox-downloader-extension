@@ -12,6 +12,7 @@ import { type DiagRun, diagnostics, NO_DIAG_RUN } from './diagnostics';
 import type { DownloadProgress, FileSystemFileHandle } from './downloader';
 import {
   DEFAULT_MEDIA_CONCURRENCY,
+  describePostStart,
   discardEmptySaveFile,
   downloadAsZip,
   formatDownloadLog,
@@ -106,16 +107,23 @@ export const COMPLETE_HEADLINE = 'ダウンロードが完了しました';
 export const PARTIAL_FILE_FAILURE_HEADLINE = 'ZIP を保存しました (一部は取得できませんでした)';
 
 /**
+ * 選んだ内容はすべて保存でき、欠けたのが収集の段階だけだったときの見出し。
+ * ZIP の中身が欠けたと読ませないよう、PARTIAL_FILE_FAILURE_HEADLINE と分ける。
+ */
+export const COLLECT_FAILURE_HEADLINE = '選んだ内容を ZIP に保存しました (収集で取得できなかったものがあります)';
+
+/**
  * 新しく取得するものが無かったときの見出し (Issue #56)。
  *
  * 「取得済み」ではなく「前回保存済み」とする。拡張が主張できるのは書き込みの完了を確認した
  * ことまでで、その ZIP が今も存在するとは主張できない。
  */
-export const ALREADY_SAVED_HEADLINE = '前回保存済みから更新はありませんでした';
+export const ALREADY_SAVED_HEADLINE = '新しく保存する投稿はありませんでした (前回保存済み)';
 
 /** 収集フェーズがレート制限で打ち切られた場合の完了画面の見出し */
-export const RATE_LIMIT_EXHAUSTED_HEADLINE = 'レート制限のため途中で打ち切りました (取得できた分のみ保存しています)';
-export const TRANSPORT_EXHAUSTED_HEADLINE = '通信に失敗したため途中で打ち切りました (取得できた分のみ保存しています)';
+export const RATE_LIMIT_EXHAUSTED_HEADLINE =
+  'アクセス回数の制限のため途中で打ち切りました (取得できた分だけを保存しています)';
+export const TRANSPORT_EXHAUSTED_HEADLINE = '通信に失敗したため途中で打ち切りました (取得できた分だけを保存しています)';
 
 /**
  * addByPostInfo が 'added' を返した投稿が 0 件だった場合の完了画面の見出し (Issue #14)。
@@ -134,7 +142,7 @@ export const NOTHING_SAVED_HEADLINE = '保存できる投稿がなかったた�
  * この場合 collect() が例外を投げるため CompleteMessageParams を経由せず、
  * OverlayController.startCollecting の catch から直接この見出しで complete 状態に遷移する。
  */
-export const UNSUPPORTED_RESPONSE_HEADLINE = '未対応のレスポンス形式のため中断しました';
+export const UNSUPPORTED_RESPONSE_HEADLINE = '未対応のデータ形式のため中断しました';
 
 /**
  * 収集を止めた例外が「未対応のレスポンス形式」かを判定する。
@@ -157,10 +165,10 @@ export function isUnsupportedResponseError(e: unknown): boolean {
  *
  * 利用者が選択をやめた `AbortError` はエラーにせず review へ戻すので、この文言は出さない。
  */
-export const PICKER_FAILED_MESSAGE = 'ファイル保存先を取得できませんでした';
+export const PICKER_FAILED_MESSAGE = 'ファイルの保存先を用意できませんでした';
 
 /** review 画面でダウンロード対象を導出できなかった場合の文言 (Issue #55) */
-export const PROJECTION_FAILED_MESSAGE = 'ダウンロード対象を組み立てられませんでした';
+export const PROJECTION_FAILED_MESSAGE = 'ダウンロードの準備ができませんでした';
 
 /** 拡張子を持たないアセットの選択肢に付ける表示名 */
 export const NO_EXTENSION_LABEL = '(拡張子なし)';
@@ -236,7 +244,7 @@ function buildFailureLines(
     lines.push(`未対応の本文形式: ${params.postFailures.unsupported} 件 (拡張機能の更新が必要な可能性があります)`);
   }
   if (params.postFailures.apiFailed > 0) {
-    lines.push(`API 通信に失敗した投稿: ${params.postFailures.apiFailed} 件 (時間を置いて再試行してください)`);
+    lines.push(`読み込めなかった投稿: ${params.postFailures.apiFailed} 件 (時間を置いて再試行してください)`);
   }
   if (params.failedPageCount > 0) {
     lines.push(`読み込めなかった投稿一覧: ${params.failedPageCount} ページ (含まれていた投稿の数は不明)`);
@@ -272,7 +280,7 @@ export function buildReviewWarning(
 
   let headline = '収集で取得できなかったものがあります';
   if (result.stoppedReason === 'rate-limit-exhausted') {
-    headline = 'レート制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)';
+    headline = 'アクセス回数の制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)';
   } else if (result.stoppedReason === 'transport-exhausted') {
     headline = '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)';
   }
@@ -299,11 +307,12 @@ export function buildReviewWarning(
  *    その事実 (PARTIAL_DOWNLOAD_MESSAGE) を本文で併記する
  * 3. 単純な中断 (収集フェーズは打ち切りなく完了、ZIP フェーズのみ「ここまでの分を保存して終了」): PARTIAL_DOWNLOAD_MESSAGE
  * 4. 収集フェーズの失敗 (postFailures の本文なし・未対応・API 失敗、failedPageCount) または
- *    ZIP フェーズ (failedFileCount) のいずれかに欠落があれば: PARTIAL_FILE_FAILURE_HEADLINE
+ *    ZIP フェーズ (failedFileCount) のいずれかに欠落があれば: ZIP フェーズの欠落があるかで
+ *    PARTIAL_FILE_FAILURE_HEADLINE と COLLECT_FAILURE_HEADLINE を分ける
  *    (buildFailureLines が 1 行でも出力される場合と同値。本文の詳細行と見出しが矛盾しないようにする)
  * 5. 何も無ければ COMPLETE_HEADLINE
  *
- * 「未対応のレスポンス形式のため中断しました」(UNSUPPORTED_RESPONSE_HEADLINE) はここには
+ * 「未対応のデータ形式のため中断しました」(UNSUPPORTED_RESPONSE_HEADLINE) はここには
  * 含まれない。collect() が例外を投げて CollectResult 自体を返さないケースなので、
  * OverlayController.startCollecting の catch から別経路で表示する。
  */
@@ -344,11 +353,13 @@ function buildDownloadOutcome(params: CompleteMessageParams): string {
   if (params.aborted) {
     return `${PARTIAL_DOWNLOAD_MESSAGE}${detailSuffix}`;
   }
-  // 収集フェーズ・ZIP フェーズのいずれかに欠落があれば PARTIAL_FILE_FAILURE_HEADLINE にする。
+  // 収集フェーズ・ZIP フェーズのいずれかに欠落があれば COMPLETE_HEADLINE にしない。
   // failureLines は buildFailureLines が同じ 5 分類 (unavailableMissingBody/unsupported/apiFailed/
   // failedPageCount/failedFileCount) を見て組み立てるため、判定をそこに合わせておくことで
   // 「本文には欠落の行があるのに見出しは完了扱い」という矛盾を防ぐ
-  const headline = failureLines.length > 0 ? PARTIAL_FILE_FAILURE_HEADLINE : COMPLETE_HEADLINE;
+  let headline = COMPLETE_HEADLINE;
+  if (params.failedFileCount > 0) headline = PARTIAL_FILE_FAILURE_HEADLINE;
+  else if (failureLines.length > 0) headline = COLLECT_FAILURE_HEADLINE;
   return `${headline}${detailSuffix}`;
 }
 
@@ -907,7 +918,11 @@ export class OverlayController {
   private async forgetHistory(button: HTMLButtonElement) {
     const creatorId = this.pageType?.creatorId;
     if (creatorId === undefined) return;
-    if (!confirm(`@${creatorId} の保存済みの記録を削除しますか (次回はすべての投稿が選択された状態で始まります)`))
+    if (
+      !confirm(
+        `@${creatorId} の「前回保存済み」の記録を削除しますか (保存した ZIP は消えません。次回は、集めた投稿がすべて選択された状態で始まります)`,
+      )
+    )
       return;
     button.disabled = true;
     // 進行中の読み込みを無効にしてから消す。無効にしないと、削除の前に始まった読み込みが
@@ -1148,8 +1163,7 @@ export class OverlayController {
     exportPanel.hidden = true;
     const exportNote = document.createElement('p');
     exportNote.className = 'review-note';
-    exportNote.textContent =
-      '書き出しておくと、次回は収集せずにこの画面を開けます。投稿本文と画像・ファイルの直接リンクが含まれるため、公開しないでください。';
+    exportNote.textContent = `選択に関わらず、集めた投稿 ${ctx.posts.length} 件すべてを書き出します。次回はこのファイルから、収集せずにこの画面を開けます。投稿本文と、画像やファイルの直接リンクが含まれるため、公開しないでください。`;
     const exportBtn = this.buildActionButton('ファイルに保存', () => this.exportCollectionFile(ctx));
     exportBtn.className = 'btn-secondary';
     exportPanel.append(exportNote, exportBtn);
@@ -1169,7 +1183,10 @@ export class OverlayController {
     const exportToggle = this.buildActionButton('投稿情報の書き出し', () => {
       exportPanel.hidden = !exportPanel.hidden;
       exportToggle.setAttribute('aria-expanded', String(!exportPanel.hidden));
-      if (!exportPanel.hidden) exportPanel.scrollIntoView({ block: 'nearest' });
+      if (exportPanel.hidden) return;
+      // 説明は一覧の後ろに開き、Tab の順では確定ボタンが先になるので、フォーカスを移す
+      exportPanel.scrollIntoView({ block: 'nearest' });
+      exportBtn.focus({ preventScroll: true });
     });
     exportToggle.setAttribute('aria-expanded', 'false');
 
@@ -1200,7 +1217,7 @@ export class OverlayController {
     heading.textContent = '保存する内容';
     const note = document.createElement('p');
     note.className = 'review-note';
-    note.textContent = '選択中の投稿に含まれる件数です。0 件の項目は、投稿を選び直すとまた選べます。';
+    note.textContent = '選択中の投稿に含まれる件数です。0 件の種類は、それを含む投稿を選ぶと選べます。';
     headingRow.append(heading, note);
 
     const chips = document.createElement('div');
@@ -1359,13 +1376,13 @@ export class OverlayController {
         this.onSelectionChanged();
       }),
     );
-    const selectMatched = this.buildActionButton('検索結果を選択', () => {
+    const selectMatched = this.buildActionButton('検索結果も選択', () => {
       for (const post of this.filteredReviewPosts(ctx)) ctx.selection.postIds.add(post.postId);
       this.onSelectionChanged();
     });
     selectMatched.id = 'review-select-matched';
     actions.appendChild(selectMatched);
-    const clearMatched = this.buildActionButton('検索結果を解除', () => {
+    const clearMatched = this.buildActionButton('検索結果の選択を外す', () => {
       for (const post of this.filteredReviewPosts(ctx)) ctx.selection.postIds.delete(post.postId);
       this.onSelectionChanged();
     });
@@ -1493,8 +1510,8 @@ export class OverlayController {
     const updated = post.updatedDatetime?.slice(0, 10);
     const facts = [
       ...(published ? [`公開 ${published}`] : []),
-      ...(updated && updated !== published ? [`更新 ${updated}`] : []),
-      `添付 ${post.files.length} 件`,
+      ...(updated ? [`更新 ${updated}`] : []),
+      `ファイル ${post.files.length} 件`,
       ...(post.cover ? ['カバーあり'] : []),
       `#${post.postId}`,
     ];
@@ -1518,7 +1535,7 @@ export class OverlayController {
       );
     }
     const metadata = document.createElement('li');
-    metadata.textContent = '投稿情報 → post.json';
+    metadata.textContent = '投稿データ → post.json';
     files.appendChild(metadata);
     details.appendChild(files);
     item.appendChild(details);
@@ -2003,6 +2020,7 @@ export class OverlayController {
     try {
       // コールバックは downloadZip の中から呼ばれるので、await の後の判定では間に合わない。
       // 旧実行の進捗が新実行の画面を塗り替えないよう、各呼び出しで現行かを見る
+      let startedPosts = 0;
       const downloadProgress: DownloadProgress = {
         onProgress: (percent) => {
           if (this.downloadRunId !== runId) return;
@@ -2019,9 +2037,10 @@ export class OverlayController {
             line.textContent = formatDownloadLog(message);
             const post = this.shadowRoot.getElementById('dl-post');
             const current = this.shadowRoot.getElementById('dl-current');
-            const isPost = /^投稿 \d+\/\d+: /u.test(line.textContent);
-            if (post && isPost) post.textContent = line.textContent;
-            if (current) current.textContent = isPost ? '' : line.textContent;
+            const started = describePostStart(message, prepared.json, startedPosts);
+            if (started !== null) startedPosts++;
+            if (post && started !== null) post.textContent = started;
+            if (current) current.textContent = started === null ? line.textContent : '';
             logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }

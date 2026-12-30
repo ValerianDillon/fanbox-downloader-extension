@@ -14,6 +14,7 @@ import {
   buildCompleteMessage,
   buildRestrictedLine,
   buildReviewWarning,
+  COLLECT_FAILURE_HEADLINE,
   COMPLETE_HEADLINE,
   type CompleteMessageParams,
   completeTone,
@@ -191,13 +192,13 @@ describe('選択画面の収集警告', () => {
 
   test('投稿の失敗件数を表示する', () => {
     expect(buildReviewWarning({ ...base, postFailures: emptyPostFailures({ apiFailed: 2 }) })).toBe(
-      '収集で取得できなかったものがあります\nAPI 通信に失敗した投稿: 2 件 (時間を置いて再試行してください)',
+      '収集で取得できなかったものがあります\n読み込めなかった投稿: 2 件 (時間を置いて再試行してください)',
     );
   });
 
   test('失敗件数が 0 でもレート制限による打ち切りを表示する', () => {
     expect(buildReviewWarning({ ...base, stoppedReason: 'rate-limit-exhausted' })).toBe(
-      'レート制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)',
+      'アクセス回数の制限のため収集を途中で打ち切りました (取得できた分だけを表示しています)',
     );
   });
 
@@ -249,12 +250,15 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
   test('見出し文言が仕様どおりである (完全一致)', () => {
     expect(COMPLETE_HEADLINE).toBe('ダウンロードが完了しました');
     expect(PARTIAL_FILE_FAILURE_HEADLINE).toBe('ZIP を保存しました (一部は取得できませんでした)');
-    expect(RATE_LIMIT_EXHAUSTED_HEADLINE).toBe('レート制限のため途中で打ち切りました (取得できた分のみ保存しています)');
+    expect(COLLECT_FAILURE_HEADLINE).toBe('選んだ内容を ZIP に保存しました (収集で取得できなかったものがあります)');
+    expect(RATE_LIMIT_EXHAUSTED_HEADLINE).toBe(
+      'アクセス回数の制限のため途中で打ち切りました (取得できた分だけを保存しています)',
+    );
     expect(TRANSPORT_EXHAUSTED_HEADLINE).toBe(
-      '通信に失敗したため途中で打ち切りました (取得できた分のみ保存しています)',
+      '通信に失敗したため途中で打ち切りました (取得できた分だけを保存しています)',
     );
     expect(NOTHING_SAVED_HEADLINE).toBe('保存できる投稿がなかったため ZIP を保存しませんでした');
-    expect(UNSUPPORTED_RESPONSE_HEADLINE).toBe('未対応のレスポンス形式のため中断しました');
+    expect(UNSUPPORTED_RESPONSE_HEADLINE).toBe('未対応のデータ形式のため中断しました');
   });
 
   const base: CompleteMessageParams = {
@@ -272,6 +276,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     expect(tone({ historyError: 'storage が一杯です' })).toBe('success');
     expect(tone({ addedPostCount: 0, skippedByHistoryCount: 5 })).toBe('success');
     expect(tone({ failedFileCount: 1 })).toBe('caution');
+    expect(tone({ failedPageCount: 1 })).toBe('caution');
     expect(tone({ aborted: true })).toBe('caution');
     expect(tone({ addedPostCount: 0 })).toBe('caution');
     expect(tone({ stoppedReason: 'rate-limit-exhausted' })).toBe('caution');
@@ -330,7 +335,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     });
     expect(message).toBe(
       [
-        PARTIAL_FILE_FAILURE_HEADLINE,
+        COLLECT_FAILURE_HEADLINE,
         '本文を取得できなかった投稿: 3 件',
         '支援プランの範囲外などで閲覧できない投稿: 1 件 (保存の対象外です)',
         '前回保存済みのため取得を省いた投稿: 2 件',
@@ -344,8 +349,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
   });
 
   // Issue #14: 収集フェーズの欠落 (postFailures/failedPageCount) だけがあっても、
-  // ZIP フェーズの欠落 (failedFileCount) と同様に見出しを PARTIAL_FILE_FAILURE_HEADLINE に
-  // 変える。以前は failedFileCount のみを見ていたため、本文に欠落の行があるのに
+  // 見出しを COLLECT_FAILURE_HEADLINE に変える。以前は failedFileCount のみを見ていたため、本文に欠落の行があるのに
   // 見出しが「完了しました」のままになる矛盾があった。
 
   test('本文を取得できなかった投稿のみ: 見出しで一部を取得できなかったと示す', () => {
@@ -353,7 +357,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
       ...base,
       postFailures: emptyPostFailures({ unavailable: 2, unavailableMissingBody: 2 }),
     });
-    expect(message).toBe(`${PARTIAL_FILE_FAILURE_HEADLINE}\n本文を取得できなかった投稿: 2 件`);
+    expect(message).toBe(`${COLLECT_FAILURE_HEADLINE}\n本文を取得できなかった投稿: 2 件`);
   });
 
   test('範囲外の投稿のみ: 見出しは COMPLETE_HEADLINE のまま範囲外の行を出す', () => {
@@ -371,7 +375,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     });
     expect(message).toBe(
       [
-        PARTIAL_FILE_FAILURE_HEADLINE,
+        COLLECT_FAILURE_HEADLINE,
         '本文を取得できなかった投稿: 3 件',
         '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
       ].join('\n'),
@@ -381,21 +385,19 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
   test('未対応の本文形式 (unsupported) のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, postFailures: emptyPostFailures({ unsupported: 3 }) });
     expect(message).toBe(
-      `${PARTIAL_FILE_FAILURE_HEADLINE}\n未対応の本文形式: 3 件 (拡張機能の更新が必要な可能性があります)`,
+      `${COLLECT_FAILURE_HEADLINE}\n未対応の本文形式: 3 件 (拡張機能の更新が必要な可能性があります)`,
     );
   });
 
   test('API 通信に失敗した投稿のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, postFailures: emptyPostFailures({ apiFailed: 4 }) });
-    expect(message).toBe(
-      `${PARTIAL_FILE_FAILURE_HEADLINE}\nAPI 通信に失敗した投稿: 4 件 (時間を置いて再試行してください)`,
-    );
+    expect(message).toBe(`${COLLECT_FAILURE_HEADLINE}\n読み込めなかった投稿: 4 件 (時間を置いて再試行してください)`);
   });
 
   test('読み込めなかった投稿一覧のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, failedPageCount: 5 });
     expect(message).toBe(
-      `${PARTIAL_FILE_FAILURE_HEADLINE}\n読み込めなかった投稿一覧: 5 ページ (含まれていた投稿の数は不明)`,
+      `${COLLECT_FAILURE_HEADLINE}\n読み込めなかった投稿一覧: 5 ページ (含まれていた投稿の数は不明)`,
     );
   });
 
@@ -424,7 +426,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
         PARTIAL_FILE_FAILURE_HEADLINE,
         '本文を取得できなかった投稿: 1 件',
         '未対応の本文形式: 2 件 (拡張機能の更新が必要な可能性があります)',
-        'API 通信に失敗した投稿: 3 件 (時間を置いて再試行してください)',
+        '読み込めなかった投稿: 3 件 (時間を置いて再試行してください)',
         '読み込めなかった投稿一覧: 4 ページ (含まれていた投稿の数は不明)',
         '取得できなかったファイル: 5 件 (カバー画像含む。時間を置いて再試行してください)',
       ].join('\n'),

@@ -216,12 +216,12 @@ export function formatByteSize(bytes: number): string {
 }
 
 export function describeSelectionCounts(counts: SelectionCounts): string {
-  return `投稿 ${counts.postCount} 件、本文 ${counts.bodyCount} 件、添付 ${counts.fileCount} 件、カバー ${counts.coverCount} 件`;
+  return `投稿 ${counts.postCount} 件、本文 ${counts.bodyCount} 件、ファイル ${counts.fileCount} 件、カバー ${counts.coverCount} 件`;
 }
 
 export function describeSizeEstimate(counts: SelectionCounts): string {
   if (counts.fileCount === 0 && counts.coverCount === 0) {
-    return counts.bodyCount > 0 ? 'メディアファイルなし (投稿本文と post.json を保存)' : '保存対象がありません';
+    return counts.bodyCount > 0 ? '画像・添付ファイルなし (投稿本文と post.json を保存)' : '保存対象がありません';
   }
   if (counts.unknownSizeCount === 0) return `合計 ${formatByteSize(counts.knownSizeBytes)}`;
   if (counts.knownSizeBytes === 0)

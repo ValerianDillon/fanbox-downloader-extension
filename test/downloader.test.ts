@@ -5,6 +5,7 @@ import type { DownloadProgress, FileSystemFileHandle, MediaFetchAttempt } from '
 import {
   createConcurrentFetchFile,
   createMediaCooldown,
+  describePostStart,
   discardEmptySaveFile,
   downloadAsZip,
   fetchWithRetry,
@@ -905,7 +906,7 @@ describe('メディアの並列取得', () => {
 
 describe('ダウンロード進捗ログの表示', () => {
   test.each([
-    ['@creator 投稿:12 ファイル:34', 'ZIP 作成開始: @creator / 投稿 12 件 / 添付 34 件'],
+    ['@creator 投稿:12 ファイル:34', 'ZIP 作成開始: @creator / 投稿 12 件 / ファイル 34 件'],
     ['タイトル (2/12)', '投稿 2/12: タイトル'],
     ['download 003.jpg (3/10)', 'ファイル 3/10: 003.jpg'],
     ['download 001.jpg', '取得: 001.jpg'],
@@ -914,6 +915,16 @@ describe('ダウンロード進捗ログの表示', () => {
     ['完了 (2件のダウンロードに失敗)', 'ZIP 作成完了: 2 件取得失敗'],
   ] as const)('%s を %s に整形する', (source, expected) => {
     expect(formatDownloadLog(source)).toBe(expected);
+  });
+
+  test('始まった投稿は題名と順番で見分け、ファイルの取得と取り違えない', () => {
+    const names = ['タイトル', 'download 001.jpg'];
+    const json = { posts: names.map((originalName) => ({ originalName })), postCount: 2 } as unknown as DownloadJsonObj;
+
+    expect(describePostStart('タイトル (1/2)', json, 0)).toBe('投稿 1/2: タイトル');
+    expect(describePostStart('download 001.jpg (2/2)', json, 1)).toBe('投稿 2/2: download 001.jpg');
+    expect(describePostStart('download 002.jpg (2/2)', json, 1)).toBeNull();
+    expect(describePostStart('完了', json, 2)).toBeNull();
   });
 
   test('未知のログは情報を捨てずそのまま表示する', () => {
