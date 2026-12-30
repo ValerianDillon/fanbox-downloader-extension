@@ -2708,7 +2708,10 @@ export class DownloadHelper {
           const remain = Math.floor((elapsedSec * (downloadObj.fileCount - count)) / count);
           remainTime(formatRemain(remain));
           progress(((count * 100) / downloadObj.fileCount) | 0);
-          await utils.sleep(100);
+          // 利用側の先行取得は結果を引き渡すたびに次の要求を始めるので、この待ちが要求の頻度を抑える。
+          // 後に取得が無い最後の対象だけは省く
+          if (assetResultIndex.get(`${postIndex}:file:${fileIndex}`) !== assetResults.length - 1)
+            await utils.sleep(100);
         }
         // HTML + カバー + 添付すべてを打ち切りなく処理し終えた投稿のみ完了として数える
         completedPostCount++;

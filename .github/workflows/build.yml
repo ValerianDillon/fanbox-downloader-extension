@@ -16,7 +16,7 @@ jobs:
         with:
           bun-version: "1.3"
 
-      - run: bun install
+      - run: bun install --frozen-lockfile
 
       - name: Lint
         run: bun run lint:ci
@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: "24"
 
-      - run: bun install
+      - run: bun install --frozen-lockfile
 
       # 実行に要るライブラリは runner の image に入っているので --with-deps を付けない。
       # 付けると apt の索引とフォントを取得し、配信元が遅い日に 2 分以上かかる。

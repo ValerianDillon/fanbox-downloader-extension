@@ -1708,10 +1708,17 @@ export class OverlayController {
 
     this.panelEl.appendChild(progressSection);
 
-    const logArea = document.createElement('textarea');
+    // textarea は追記のたびに全文を書き戻すので、行の要素を足していく
+    const logArea = document.createElement('div');
     logArea.className = 'log-area';
     logArea.id = 'dl-log';
-    logArea.readOnly = true;
+    logArea.tabIndex = 0;
+    // div の全選択はページ全体に及ぶので、ログの中だけに限る
+    logArea.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'a') return;
+      e.preventDefault();
+      window.getSelection()?.selectAllChildren(logArea);
+    });
     this.panelEl.appendChild(logArea);
 
     const btnRow = document.createElement('div');
@@ -1983,9 +1990,11 @@ export class OverlayController {
         },
         onLog: (message) => {
           if (this.downloadRunId !== runId) return;
-          const logArea = this.shadowRoot.getElementById('dl-log') as HTMLTextAreaElement | null;
+          const logArea = this.shadowRoot.getElementById('dl-log');
           if (logArea) {
-            logArea.value += `${formatDownloadLog(message)}\n`;
+            const line = document.createElement('div');
+            line.textContent = formatDownloadLog(message);
+            logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }
         },
