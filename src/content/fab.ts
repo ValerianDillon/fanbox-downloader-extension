@@ -66,7 +66,7 @@ export class FabManager {
 
       const button = document.createElement('button');
       button.appendChild(createIcon('download'));
-      button.title = 'FANBOX Downloader';
+      button.title = 'FANBOX Downloader を開く';
       button.addEventListener('click', () => {
         this.overlayController?.showPanel();
       });

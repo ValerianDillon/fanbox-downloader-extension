@@ -288,7 +288,7 @@ async function startCollecting(
 
   const overlay = page.locator('#fanbox-downloader-ext-overlay');
   await openAdvancedSettings(overlay);
-  // renderSettings(): 1つ目の number input が取得件数上限、2つ目が API 間隔(ms)
+  // renderSettings(): 1つ目の number input が収集する件数の上限、2つ目が API 間隔(ms)
   const intervalInput = overlay.locator('.setting-row input[type="number"]').nth(1);
   await intervalInput.fill(String(options.apiIntervalMs ?? 50));
   await overlay.getByRole('button', { name: '投稿を収集' }).click();

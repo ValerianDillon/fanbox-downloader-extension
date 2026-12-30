@@ -344,7 +344,7 @@ input[type="checkbox"].switch:disabled {
   box-sizing: border-box;
   height: 32px;
   padding: 0 8px;
-  border: 1px solid transparent;
+  border: 1px solid rgba(0, 0, 0, 0.16);
   border-radius: 4px;
   background: var(--surface-sub);
   color: var(--text);
@@ -352,7 +352,17 @@ input[type="checkbox"].switch:disabled {
 }
 
 :is(input[type="number"], input[type="search"], input[type="date"], select):hover {
-  background: #e8e8e8;
+  border-color: var(--control-line);
+}
+
+/* 増減のボタンの幅だけ数字が右端からずれるので出さない。上下のキーでは増減できる */
+input[type="number"] {
+  appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
 }
 
 ::placeholder {
@@ -384,8 +394,8 @@ input[type="checkbox"].switch:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 32px;
-  padding: 8px 16px;
+  min-height: 24px;
+  padding: 12px 16px;
 }
 
 label.setting-row {
@@ -402,6 +412,7 @@ label.setting-row {
 .setting-row .btn-link {
   flex: none;
   max-width: 60%;
+  margin-right: -8px;
 }
 
 .setting-text {
@@ -411,6 +422,7 @@ label.setting-row {
 
 .setting-note {
   display: block;
+  margin-top: 2px;
   color: var(--text-weak);
   font-size: 12px;
   line-height: 18px;
@@ -581,14 +593,22 @@ details[open] > summary::before {
   flex: 1 1 auto;
   min-width: 0;
   color: var(--text-sub);
-  line-height: 24px;
-  white-space: pre-line;
   overflow-wrap: anywhere;
 }
 
 .result-text strong {
+  display: block;
   color: var(--text);
   font-size: 16px;
+  line-height: 24px;
+}
+
+.result-text ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
 }
 
 /* review 画面 (収集後の選択)。投稿一覧を並べるため設定画面より広げる */
@@ -674,7 +694,6 @@ details[open] > summary::before {
 }
 
 .review-chip:has(:checked) {
-  border-color: var(--primary);
   background: var(--primary-soft);
   color: var(--text);
 }
@@ -689,7 +708,7 @@ details[open] > summary::before {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 8px 16px;
 }
 
 .review-search {
@@ -709,14 +728,26 @@ details[open] > summary::before {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 4px 12px;
 }
 
 .review-actions {
   display: flex;
   flex-wrap: wrap;
-  margin: 0 -8px;
+  margin: 0 -8px 0 auto;
+}
+
+/* 全件への操作と、検索結果だけへの操作を分ける */
+#review-select-matched {
+  margin-left: 17px;
+}
+
+#review-select-matched::before {
+  content: "";
+  position: absolute;
+  margin: 1px 0 0 -17px;
+  height: 16px;
+  border-left: 1px solid var(--control-line);
 }
 
 .review-post-list {
@@ -740,6 +771,8 @@ details[open] > summary::before {
 
 .review-post-list > li {
   position: relative;
+  /* 開いたファイル一覧の下の余白を、行の背景に含める */
+  display: flow-root;
 }
 
 .review-post-list > li + li {
@@ -781,10 +814,6 @@ details[open] > summary::before {
   line-height: 18px;
 }
 
-.review-post-list > li.is-saved {
-  background: var(--surface-sub);
-}
-
 .review-post-list > li.is-saved .review-post-title {
   color: var(--text-sub);
   font-weight: 400;
@@ -796,11 +825,12 @@ details[open] > summary::before {
 }
 
 .review-saved {
-  margin-right: 8px;
-  padding: 1px 8px;
+  display: inline-block;
+  padding: 0 8px;
   border-radius: 9px;
   background: var(--fill-hover);
-  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .review-post-list summary {
@@ -813,7 +843,8 @@ details[open] > summary::before {
 
 .review-post-list details ul {
   margin: 0 12px 12px 40px;
-  padding: 8px 12px 8px 28px;
+  padding: 8px 12px;
+  list-style: none;
   border-radius: 8px;
   background: var(--surface-sub);
   color: var(--text-sub);
@@ -832,10 +863,29 @@ details[open] > summary::before {
     position: static;
     margin: 0 0 6px 36px;
   }
+
+  /* 一覧の中と外で二重にスクロールさせず、.panel-body だけを動かす */
+  .overlay-panel-wide .panel-body > .review-post-list:has(> :nth-child(n)) {
+    flex: none;
+    min-height: 0;
+    overflow-y: visible;
+  }
+
+  .review-actions {
+    margin-left: -8px;
+  }
+
+  .review-date-filter > select {
+    flex: 1 1 100%;
+  }
+
+  .review-date-filter > input {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 
 .review-export {
-  flex: 1 1 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -848,6 +898,11 @@ details[open] > summary::before {
 
 .review-export .review-note {
   flex: 1 1 240px;
+  color: var(--text-sub);
+}
+
+.btn-link[aria-expanded="true"] {
+  background: var(--fill-hover);
 }
 
 .panel-footer .review-error {

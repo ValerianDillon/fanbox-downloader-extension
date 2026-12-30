@@ -71,7 +71,7 @@ export type OverlayState = 'settings' | 'collecting' | 'review' | 'downloading' 
  * - `settings → review` は投稿情報ファイルの import が使う。API 収集を再実行せず、検証済みの
  *   snapshot と現在の保存履歴から通常の review 状態を組み立てる
  * - `downloading → settings` はパネルの再オープン等による全破棄で、部分保存を活かす
- *   「ここまでで終了」(→ complete) とは別物である
+ *   「ここまでの分を保存して終了」(→ complete) とは別物である
  */
 export const OVERLAY_TRANSITIONS: Readonly<Record<OverlayState, readonly OverlayState[]>> = {
   settings: ['collecting', 'review'],
@@ -82,7 +82,7 @@ export const OVERLAY_TRANSITIONS: Readonly<Record<OverlayState, readonly Overlay
 };
 
 /**
- * ダウンロード中に「ここまでで終了」が押されて中断した場合の完了画面の文言。
+ * ダウンロード中に「ここまでの分を保存して終了」が押されて中断した場合の完了画面の文言。
  *
  * 全投稿を書き終えた直後 (最終の zip.close() の最中) に押された場合、ZIP は実際には
  * 完全にできあがっている可能性がある。download-helper v4.4.0 の DownloadZipResult.aborted も
@@ -103,7 +103,7 @@ export const COMPLETE_HEADLINE = 'ダウンロードが完了しました';
  * 拡張前は収集フェーズの欠落だけがあっても見出しが COMPLETE_HEADLINE のままで、
  * 本文に併記される欠落の詳細行と矛盾していた)。
  */
-export const PARTIAL_FILE_FAILURE_HEADLINE = '一部取得できませんでした';
+export const PARTIAL_FILE_FAILURE_HEADLINE = 'ZIP を保存しました (一部は取得できませんでした)';
 
 /**
  * 新しく取得するものが無かったときの見出し (Issue #56)。
@@ -189,7 +189,7 @@ export function describePickerFailure(e: unknown): string | null {
 }
 
 export type CompleteMessageParams = {
-  /** 「ここまでで終了」による中断か (content script 側の AbortSignal 由来) */
+  /** 「ここまでの分を保存して終了」による中断か (content script 側の AbortSignal 由来) */
   aborted: boolean;
   /**
    * addByPostInfo が 'added' を返した件数。0 なら他の値に関わらず NOTHING_SAVED_HEADLINE を
@@ -239,7 +239,7 @@ function buildFailureLines(
     lines.push(`API 通信に失敗した投稿: ${params.postFailures.apiFailed} 件 (時間を置いて再試行してください)`);
   }
   if (params.failedPageCount > 0) {
-    lines.push(`取得できなかった一覧ページ: ${params.failedPageCount} ページ (欠落した投稿数は不明)`);
+    lines.push(`読み込めなかった投稿一覧: ${params.failedPageCount} ページ (含まれていた投稿の数は不明)`);
   }
   if (params.failedFileCount > 0) {
     // ZIP フェーズのファイル欠落 (Issue #18) は Issue #14 の分類の対象外だが、
@@ -297,7 +297,7 @@ export function buildReviewWarning(
  * 2. 収集フェーズの打ち切り (stoppedReason あり): 原因に応じた打ち切りの見出し。
  *    aborted かどうかに関わらず最優先 (非中断時と同じ見出し)。ZIP フェーズも中断していた場合は、
  *    その事実 (PARTIAL_DOWNLOAD_MESSAGE) を本文で併記する
- * 3. 単純な中断 (収集フェーズは打ち切りなく完了、ZIP フェーズのみ「ここまでで終了」): PARTIAL_DOWNLOAD_MESSAGE
+ * 3. 単純な中断 (収集フェーズは打ち切りなく完了、ZIP フェーズのみ「ここまでの分を保存して終了」): PARTIAL_DOWNLOAD_MESSAGE
  * 4. 収集フェーズの失敗 (postFailures の本文なし・未対応・API 失敗、failedPageCount) または
  *    ZIP フェーズ (failedFileCount) のいずれかに欠落があれば: PARTIAL_FILE_FAILURE_HEADLINE
  *    (buildFailureLines が 1 行でも出力される場合と同値。本文の詳細行と見出しが矛盾しないようにする)
@@ -310,7 +310,7 @@ export function buildReviewWarning(
 export function buildCompleteMessage(params: CompleteMessageParams): string {
   // 履歴の更新の失敗は「取得できなかった」ではないので、見出しの判定 (failureLines) には
   // 混ぜず、どの見出しになっても最後に足すだけにする。混ぜると、全部取得できているのに
-  // 「一部取得できませんでした」と出る
+  // 「一部は取得できませんでした」と出る
   const historySuffix = params.historyError
     ? `\n保存済みの記録を更新できませんでした: ${params.historyError} (今回の保存分は次回の差分判定に反映されません)`
     : '';
@@ -753,8 +753,8 @@ export class OverlayController {
     const target = document.createElement('p');
     target.className = 'panel-target';
     target.textContent = isCreator
-      ? `@${this.pageType.creatorId} の全投稿を収集`
-      : `投稿 #${this.pageType.type === 'post' ? this.pageType.postId : ''} を収集`;
+      ? `@${this.pageType.creatorId} の投稿を集めて、保存するものを選びます`
+      : `投稿 #${this.pageType.type === 'post' ? this.pageType.postId : ''} を読み込んで、保存する内容を選びます`;
     body.appendChild(target);
 
     const group = document.createElement('div');
@@ -775,16 +775,16 @@ export class OverlayController {
 
     if (isCreator) {
       ignoreFreeCheckbox = buildSwitch();
-      group.appendChild(buildSettingRow('無料コンテンツを除外', ignoreFreeCheckbox));
+      group.appendChild(buildSettingRow('無料の投稿を除外', ignoreFreeCheckbox));
 
       limitInput = buildNumberInput({ min: 0 });
       limitInput.placeholder = '無制限';
-      group.appendChild(buildSettingRow('取得件数上限', limitInput));
+      group.appendChild(buildSettingRow('収集する件数の上限', limitInput));
 
       intervalInput = buildNumberInput({ min: 100, max: 2000, step: 50 });
       intervalInput.value = '500';
       advancedGroup.appendChild(
-        buildSettingRow('投稿情報 API 間隔 (ms)', intervalInput, '1 件ずつ取得する間隔 (100〜2000 ms)'),
+        buildSettingRow('投稿情報の取得間隔 (ミリ秒)', intervalInput, '投稿を 1 件ずつ読み込む間隔 (100〜2000)'),
       );
     }
 
@@ -798,9 +798,9 @@ export class OverlayController {
     mediaConcurrencyInput.value = String(DEFAULT_MEDIA_CONCURRENCY);
     advancedGroup.appendChild(
       buildSettingRow(
-        'メディア並列数',
+        '同時に取得するファイルの数',
         mediaConcurrencyInput,
-        `画像やファイルを同時に取得する数 (1〜${MAX_MEDIA_CONCURRENCY})`,
+        `画像、カバー、添付ファイルを並行して取得する数 (1〜${MAX_MEDIA_CONCURRENCY})`,
       ),
     );
 
@@ -816,7 +816,7 @@ export class OverlayController {
     const importNote = document.createElement('span');
     importNote.className = 'setting-note';
     importNote.textContent =
-      'エクスポートしたファイルを使い、収集せずに選択画面へ進みます。このクリエイターのファイルだけ読み込めます。';
+      '選択画面で書き出したファイルを使い、収集せずに選択画面へ進みます。このクリエイターのファイルだけ読み込めます。';
     importText.appendChild(importNote);
     const importBtn = this.buildActionButton('ファイルを選ぶ', () => importInput.click());
     importInput.addEventListener('change', () => {
@@ -883,11 +883,11 @@ export class OverlayController {
     }
     const savedCount = this.history?.saved.length ?? 0;
     if (savedCount === 0) {
-      text.textContent = '前回保存済みの記録はありません (全件を取得します)';
+      text.textContent = '前回保存済みの記録はありません';
       return;
     }
 
-    text.textContent = `前回保存済み: ${savedCount} 投稿`;
+    text.textContent = `前回保存済み: ${savedCount} 件`;
     const forgetBtn = this.buildActionButton('記録を削除', () => void this.forgetHistory(forgetBtn));
     forgetBtn.classList.add('is-danger');
     forgetBtn.id = 'history-forget';
@@ -895,7 +895,7 @@ export class OverlayController {
 
     const ignoreBox = buildSwitch();
     ignoreBox.id = 'history-ignore';
-    row.appendChild(buildSettingRow('前回保存分も選択した状態で表示', ignoreBox));
+    row.appendChild(buildSettingRow('前回保存済みの投稿も選択した状態で表示', ignoreBox));
   }
 
   /**
@@ -907,7 +907,8 @@ export class OverlayController {
   private async forgetHistory(button: HTMLButtonElement) {
     const creatorId = this.pageType?.creatorId;
     if (creatorId === undefined) return;
-    if (!confirm(`@${creatorId} の保存済みの記録を削除しますか (次回は全件を取得します)`)) return;
+    if (!confirm(`@${creatorId} の保存済みの記録を削除しますか (次回はすべての投稿が選択された状態で始まります)`))
+      return;
     button.disabled = true;
     // 進行中の読み込みを無効にしてから消す。無効にしないと、削除の前に始まった読み込みが
     // 後から解決して、消したはずの履歴をメモリ上へ戻す
@@ -994,11 +995,12 @@ export class OverlayController {
     exportBtn.id = 'diagnostics-export';
     exportBtn.disabled = !hasRecords;
     row.appendChild(exportBtn);
-    const clearBtn = this.buildActionButton('診断ログを消す', () => {
-      if (!confirm('保存した診断ログをすべて消しますか')) return;
+    const clearBtn = this.buildActionButton('診断ログを削除', () => {
+      if (!confirm('保存した診断ログをすべて削除しますか')) return;
       clearBtn.disabled = true;
       void this.requestDiagnostics({ type: 'diagClear' });
     });
+    clearBtn.classList.add('is-danger');
     clearBtn.id = 'diagnostics-clear';
     clearBtn.disabled = !hasRecords;
     row.appendChild(clearBtn);
@@ -1147,11 +1149,12 @@ export class OverlayController {
     const exportNote = document.createElement('p');
     exportNote.className = 'review-note';
     exportNote.textContent =
-      'エクスポートしておくと、次回は収集せずにこの画面を開けます。投稿本文と画像・ファイルの直接リンクが含まれるため、公開しないでください。';
-    exportPanel.append(
-      exportNote,
-      this.buildActionButton('投稿情報をエクスポート', () => this.exportCollectionFile(ctx)),
-    );
+      '書き出しておくと、次回は収集せずにこの画面を開けます。投稿本文と画像・ファイルの直接リンクが含まれるため、公開しないでください。';
+    const exportBtn = this.buildActionButton('ファイルに保存', () => this.exportCollectionFile(ctx));
+    exportBtn.className = 'btn-secondary';
+    exportPanel.append(exportNote, exportBtn);
+    // 狭いパネルで下端の操作が一覧の高さを奪わないよう、開いた説明は中身の側に置く
+    body.appendChild(exportPanel);
 
     const summary = document.createElement('div');
     summary.className = 'review-summary';
@@ -1163,9 +1166,10 @@ export class OverlayController {
     size.id = 'review-size';
     summary.append(counts, size);
 
-    const exportToggle = this.buildActionButton('投稿情報のエクスポート', () => {
+    const exportToggle = this.buildActionButton('投稿情報の書き出し', () => {
       exportPanel.hidden = !exportPanel.hidden;
       exportToggle.setAttribute('aria-expanded', String(!exportPanel.hidden));
+      if (!exportPanel.hidden) exportPanel.scrollIntoView({ block: 'nearest' });
     });
     exportToggle.setAttribute('aria-expanded', 'false');
 
@@ -1173,7 +1177,7 @@ export class OverlayController {
     confirmBtn.className = 'btn-primary';
     confirmBtn.id = 'review-confirm';
     confirmBtn.addEventListener('click', () => this.confirmReview(confirmBtn));
-    this.appendFooter(this.panelEl, error, exportPanel, summary, exportToggle, confirmBtn);
+    this.appendFooter(this.panelEl, error, summary, exportToggle, confirmBtn);
 
     this.renderPostList();
     // 初期選択に対する導出もここから始める。ハンドラが読むだけで済む状態を最初から作る
@@ -1196,8 +1200,7 @@ export class OverlayController {
     heading.textContent = '保存する内容';
     const note = document.createElement('p');
     note.className = 'review-note';
-    note.textContent =
-      '件数は選択中の投稿の合計です。0 件の項目は一時的に操作できなくなりますが、投稿を選び直すと元のオン/オフに戻ります。';
+    note.textContent = '選択中の投稿に含まれる件数です。0 件の項目は、投稿を選び直すとまた選べます。';
     headingRow.append(heading, note);
 
     const chips = document.createElement('div');
@@ -1290,7 +1293,7 @@ export class OverlayController {
     search.type = 'search';
     search.id = 'review-search';
     search.className = 'review-search';
-    search.placeholder = '投稿タイトル / postId で絞り込み';
+    search.placeholder = 'タイトルか投稿 ID で絞り込み';
     search.addEventListener('input', () => {
       ctx.query = search.value;
       this.renderPostList();
@@ -1356,13 +1359,13 @@ export class OverlayController {
         this.onSelectionChanged();
       }),
     );
-    const selectMatched = this.buildActionButton('検索結果をすべて選択', () => {
+    const selectMatched = this.buildActionButton('検索結果を選択', () => {
       for (const post of this.filteredReviewPosts(ctx)) ctx.selection.postIds.add(post.postId);
       this.onSelectionChanged();
     });
     selectMatched.id = 'review-select-matched';
     actions.appendChild(selectMatched);
-    const clearMatched = this.buildActionButton('検索結果をすべて解除', () => {
+    const clearMatched = this.buildActionButton('検索結果を解除', () => {
       for (const post of this.filteredReviewPosts(ctx)) ctx.selection.postIds.delete(post.postId);
       this.onSelectionChanged();
     });
@@ -1379,7 +1382,10 @@ export class OverlayController {
     range.id = 'review-range';
     const bar = document.createElement('div');
     bar.className = 'review-bar';
-    bar.append(range, actions);
+    const hidden = document.createElement('p');
+    hidden.id = 'review-hidden-selected';
+    hidden.className = 'progress-text';
+    bar.append(range, hidden, actions);
 
     const list = document.createElement('ul');
     list.className = 'review-post-list';
@@ -1432,6 +1438,16 @@ export class OverlayController {
       // 検索語が無いときは「検索結果」が全件と同義になり、全選択 / 全解除と区別が付かない
       if (button) button.hidden = !hasQuery;
     }
+    this.renderHiddenSelection(ctx, matched);
+  }
+
+  /** 絞り込みで隠れた投稿も保存されるので、選んだままの件数を一覧の上に出す */
+  private renderHiddenSelection(ctx: ReviewContext, matched: PostSummary[]) {
+    const el = this.shadowRoot.getElementById('review-hidden-selected');
+    if (!el) return;
+    const count = countSelection(ctx.posts, ctx.selection).postCount - countSelection(matched, ctx.selection).postCount;
+    el.hidden = count === 0;
+    el.textContent = `表示していない投稿も ${count} 件選択中`;
   }
 
   /** 投稿の行を組み立てる。選択で変わる部分は refreshPostRow が書く */
@@ -1466,12 +1482,13 @@ export class OverlayController {
       link.textContent = post.name || '(無題)';
       title.appendChild(link);
     }
-    label.appendChild(title);
-    const meta = document.createElement('span');
-    meta.className = 'review-post-meta';
     const saved = document.createElement('span');
     saved.className = 'review-saved';
     saved.textContent = '前回保存済み';
+    title.append(' ', saved);
+    label.appendChild(title);
+    const meta = document.createElement('span');
+    meta.className = 'review-post-meta';
     const published = post.publishedDatetime?.slice(0, 10);
     const updated = post.updatedDatetime?.slice(0, 10);
     const facts = [
@@ -1481,7 +1498,7 @@ export class OverlayController {
       ...(post.cover ? ['カバーあり'] : []),
       `#${post.postId}`,
     ];
-    meta.append(saved, facts.join('・'));
+    meta.textContent = facts.join('・');
     label.appendChild(meta);
     item.appendChild(label);
 
@@ -1501,7 +1518,7 @@ export class OverlayController {
       );
     }
     const metadata = document.createElement('li');
-    metadata.textContent = '投稿メタデータ → post.json';
+    metadata.textContent = '投稿情報 → post.json';
     files.appendChild(metadata);
     details.appendChild(files);
     item.appendChild(details);
@@ -1552,10 +1569,12 @@ export class OverlayController {
     }, PROJECTION_DEBOUNCE_MS);
     this.renderContentOptions();
     // 絞り込みから外れている行は、次に並べるときに renderPostList が合わせる
-    for (const post of this.filteredReviewPosts(ctx)) {
+    const matched = this.filteredReviewPosts(ctx);
+    for (const post of matched) {
       const row = ctx.postRows.get(post);
       if (row) this.refreshPostRow(ctx, post, row);
     }
+    this.renderHiddenSelection(ctx, matched);
     this.refreshReviewSummary();
   }
 
@@ -1681,10 +1700,14 @@ export class OverlayController {
     remain.id = 'dl-remain';
     remain.textContent = '残りおよそ -:--';
     head.append(percent, remain);
-    const current = document.createElement('p');
-    current.className = 'progress-text progress-current';
-    current.id = 'dl-current';
-    body.append(head, buildProgressBar('dl-progress-fill').track, current);
+    // ファイルの番号は投稿の中の番号なので、どの投稿かと並べて出す
+    const lines = ['dl-post', 'dl-current'].map((id) => {
+      const line = document.createElement('p');
+      line.className = 'progress-text progress-current';
+      line.id = id;
+      return line;
+    });
+    body.append(head, buildProgressBar('dl-progress-fill').track, ...lines);
 
     const logDetails = document.createElement('details');
     logDetails.className = 'log-details';
@@ -1710,7 +1733,7 @@ export class OverlayController {
 
     const stopBtn = document.createElement('button');
     stopBtn.className = 'btn-secondary';
-    stopBtn.textContent = 'ここまでで終了';
+    stopBtn.textContent = 'ここまでの分を保存して終了';
     stopBtn.addEventListener('click', () => {
       // 二重操作 (連打・非同期の停止処理中の再クリック) を防ぐため即座に無効化する。
       // hidePanel() はここでは呼ばない: 全破棄ではなく、downloadZip が閉じた
@@ -1728,12 +1751,21 @@ export class OverlayController {
     const tone = failed ? 'error' : completeTone(message);
     const result = document.createElement('div');
     result.className = `result is-${tone}`;
-    const text = document.createElement('p');
+    const text = document.createElement('div');
     text.className = 'result-text';
-    const [headline] = message.split('\n', 1);
+    const [headline, ...lines] = message.split('\n');
     const strong = document.createElement('strong');
     strong.textContent = headline;
-    text.append(strong, message.slice(headline.length));
+    text.appendChild(strong);
+    if (lines.length > 0) {
+      const list = document.createElement('ul');
+      for (const line of lines) {
+        const item = document.createElement('li');
+        item.textContent = line;
+        list.appendChild(item);
+      }
+      text.appendChild(list);
+    }
     result.append(createIcon(tone === 'success' ? 'success' : 'caution'), text);
     body.appendChild(result);
 
@@ -1985,8 +2017,11 @@ export class OverlayController {
           if (logArea) {
             const line = document.createElement('div');
             line.textContent = formatDownloadLog(message);
+            const post = this.shadowRoot.getElementById('dl-post');
             const current = this.shadowRoot.getElementById('dl-current');
-            if (current) current.textContent = line.textContent;
+            const isPost = /^投稿 \d+\/\d+: /u.test(line.textContent);
+            if (post && isPost) post.textContent = line.textContent;
+            if (current) current.textContent = isPost ? '' : line.textContent;
             logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }
@@ -2023,7 +2058,7 @@ export class OverlayController {
 
       // downloadZip は中断されても ZIP を閉じて正常に戻るため、ここで見ないと
       // 途中までの ZIP を「完了しました」と表示してしまう。
-      // ここまで残っている中断は「ここまでで終了」ボタンによるものだけである
+      // ここまで残っている中断は「ここまでの分を保存して終了」ボタンによるものだけである
       if (signal.aborted) publishTestState({ aborted: '1' });
       this.finish(
         buildCompleteMessage({
@@ -2041,7 +2076,7 @@ export class OverlayController {
       if (this.downloadRunId !== runId || !this.isCurrentDownload(signal)) return;
       if (signal.aborted) {
         publishTestState({ aborted: '1' });
-        // 「ここまでで終了」による中断中に例外が発生したケース。downloadZip の契約上
+        // 「ここまでの分を保存して終了」による中断中に例外が発生したケース。downloadZip の契約上
         // 中断は正常 return のはずだが、契約違反として素直にログを残しつつ、
         // 「ダウンロード中」画面のまま固まらせないよう通常のエラー表示に合流させる
         // (部分保存の保証はできないため「保存して終了しました」ではなく素直にエラーと伝える)。

@@ -56,7 +56,9 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
     });
 
     held.get(firstUrl)?.resolve();
-    await expect(lines.last()).toHaveText('取得 1/1: 002.pdf');
+    await expect(lines.last()).toHaveText('ファイル 1/1: 002.pdf');
+    await expect(overlay.locator('#dl-post')).toHaveText(/^投稿 2\/2: /);
+    await expect(overlay.locator('#dl-current')).toHaveText('ファイル 1/1: 002.pdf');
     // 先に出した行を作り直さない
     await expect(lines.first()).toHaveAttribute('data-first', '1');
     expect(await log.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);

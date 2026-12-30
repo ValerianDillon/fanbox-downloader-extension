@@ -39,7 +39,7 @@ test('ページを読み直さずに投稿へ移ると、その投稿だけを�
   const { page, overlay, unexpectedRequests } = session;
   const fab = page.locator('#fanbox-downloader-ext-fab button');
   const target = overlay.locator('.panel-target');
-  const limit = overlay.getByText('取得件数上限');
+  const limit = overlay.getByText('収集する件数の上限');
 
   try {
     await expect
@@ -50,14 +50,14 @@ test('ページを読み直さずに投稿へ移ると、その投稿だけを�
     // パネルを閉じたまま移る
     await move(page, 'pushState', `/posts/${POST_A_STUB.id}`);
     await fab.click();
-    await expect(target).toHaveText(`投稿 #${POST_A_STUB.id} を収集`);
+    await expect(target).toHaveText(`投稿 #${POST_A_STUB.id} を読み込んで、保存する内容を選びます`);
     await expect(limit).toHaveCount(0);
 
     // 設定画面を開いたまま移ると、表示する対象と設定の項目も変わる
     await move(page, 'replaceState', `/posts/${POST_B_STUB.id}`);
-    await expect(target).toHaveText(`投稿 #${POST_B_STUB.id} を収集`);
+    await expect(target).toHaveText(`投稿 #${POST_B_STUB.id} を読み込んで、保存する内容を選びます`);
     await page.evaluate(() => history.back());
-    await expect(target).toHaveText('@testcreator の全投稿を収集');
+    await expect(target).toHaveText('@testcreator の投稿を集めて、保存するものを選びます');
     await expect(limit).toHaveCount(1);
 
     // 同じ対象のままの URL の変化では、入力した値を消さない
@@ -67,7 +67,7 @@ test('ページを読み直さずに投稿へ移ると、その投稿だけを�
     await expect(limitInput).toHaveValue('1');
 
     await page.evaluate(() => history.forward());
-    await expect(target).toHaveText(`投稿 #${POST_B_STUB.id} を収集`);
+    await expect(target).toHaveText(`投稿 #${POST_B_STUB.id} を読み込んで、保存する内容を選びます`);
     await overlay.getByRole('button', { name: '投稿を収集' }).click();
     await expect
       .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
@@ -122,10 +122,10 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     await move(page, 'pushState', '/');
     await expect(fab).toHaveCount(0);
     await expect(list).toContainText(`#${POST_A_STUB.id}`);
-    await overlay.getByRole('button', { name: '投稿情報のエクスポート' }).click();
+    await overlay.getByRole('button', { name: '投稿情報の書き出し' }).click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      overlay.getByRole('button', { name: '投稿情報をエクスポート' }).click(),
+      overlay.getByRole('button', { name: 'ファイルに保存' }).click(),
     ]);
     const exported = await readFile(await download.path(), 'utf8');
     await overlay.getByRole('button', { name: '閉じる' }).click();
@@ -133,7 +133,7 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     // 収集を始める前の設定画面は閉じる
     await move(page, 'pushState', `/@${CREATOR_ID}`);
     await fab.click();
-    await expect(overlay.locator('.panel-target')).toHaveText(`@${CREATOR_ID} の全投稿を収集`);
+    await expect(overlay.locator('.panel-target')).toHaveText(`@${CREATOR_ID} の投稿を集めて、保存するものを選びます`);
     await move(page, 'pushState', '/');
     await expect(overlay.locator('h2')).toHaveCount(0);
 

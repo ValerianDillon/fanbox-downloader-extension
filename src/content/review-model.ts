@@ -225,8 +225,8 @@ export function describeSizeEstimate(counts: SelectionCounts): string {
   }
   if (counts.unknownSizeCount === 0) return `合計 ${formatByteSize(counts.knownSizeBytes)}`;
   if (counts.knownSizeBytes === 0)
-    return `サイズ不明 ${counts.unknownSizeCount} 件 (画像とカバーは API にサイズ情報なし)`;
-  return `既知分 ${formatByteSize(counts.knownSizeBytes)}、サイズ不明 ${counts.unknownSizeCount} 件 (合計は不明)`;
+    return `サイズ不明 ${counts.unknownSizeCount} 件 (画像とカバーは事前にサイズが分かりません)`;
+  return `サイズが分かる分は ${formatByteSize(counts.knownSizeBytes)}、ほか ${counts.unknownSizeCount} 件は不明`;
 }
 
 export function describeMatchedCount(matchedCount: number, totalCount: number, isFiltered: boolean): string {

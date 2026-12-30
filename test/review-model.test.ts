@@ -231,6 +231,19 @@ describe('表示文言', () => {
     ).toBe('メディアファイルなし (投稿本文と post.json を保存)');
   });
 
+  test('サイズの分かる分と分からない件数を分けて示し、合計を断定しない', () => {
+    expect(
+      describeSizeEstimate({
+        postCount: 1,
+        bodyCount: 1,
+        fileCount: 3,
+        coverCount: 0,
+        knownSizeBytes: 1536,
+        unknownSizeCount: 2,
+      }),
+    ).toBe('サイズが分かる分は 1.5 KiB、ほか 2 件は不明');
+  });
+
   test('画像とカバーのサイズが API から得られない理由を表示する', () => {
     expect(
       describeSizeEstimate({
@@ -241,7 +254,7 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 2,
       }),
-    ).toBe('サイズ不明 2 件 (画像とカバーは API にサイズ情報なし)');
+    ).toBe('サイズ不明 2 件 (画像とカバーは事前にサイズが分かりません)');
   });
 
   test('件数と、絞り込みに一致した件数を表示する', () => {

@@ -105,17 +105,17 @@ describe('Overlay 状態遷移', () => {
     expect(isValidTransition('collecting', 'complete')).toBe(true);
   });
 
-  // Issue #17: 通常の完了、および「ここまでで終了」ボタンによる中断のどちらも
+  // Issue #17: 通常の完了、および「ここまでの分を保存して終了」ボタンによる中断のどちらも
   // downloading → complete に着地する (中断側は startCollecting が downloadAsZip から
   // 戻った後、signal が現行のものであるときに complete へ遷移する。詳細は下の
   // describe ブロックを参照)
-  test('downloading → complete は有効 (通常完了・「ここまでで終了」による中断のどちらも)', () => {
+  test('downloading → complete は有効 (通常完了・「ここまでの分を保存して終了」による中断のどちらも)', () => {
     expect(isValidTransition('downloading', 'complete')).toBe(true);
   });
 
   // ダウンロード中の画面自体にはキャンセル/中止ボタンは無い (Issue #17: 「中止」は
   // 用意しない)。この遷移はパネルの再オープン等で hidePanel() が呼ばれた場合の
-  // 全破棄経路であり、部分保存の ZIP を活かす「ここまでで終了」とは別物である。
+  // 全破棄経路であり、部分保存の ZIP を活かす「ここまでの分を保存して終了」とは別物である。
   test('downloading → settings (パネルを閉じる等による全破棄) は有効', () => {
     expect(isValidTransition('downloading', 'settings')).toBe(true);
   });
@@ -145,7 +145,7 @@ describe('Overlay 状態遷移', () => {
   });
 });
 
-describe('Issue #17: ダウンロード中の「ここまでで終了」', () => {
+describe('Issue #17: ダウンロード中の「ここまでの分を保存して終了」', () => {
   // 文言は仕様上「ここまでの内容を保存して終了しました」に確定している。
   // 部分文字列検証だけでは表現の退行 (別の断定的な文言への変更) を検知できないため、
   // 完全一致で固定する。
@@ -185,7 +185,7 @@ describe('選択画面の収集警告', () => {
 
   test('一覧ページの失敗件数を表示する', () => {
     expect(buildReviewWarning({ ...base, failedPageCount: 1 })).toBe(
-      '収集で取得できなかったものがあります\n取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)',
+      '収集で取得できなかったものがあります\n読み込めなかった投稿一覧: 1 ページ (含まれていた投稿の数は不明)',
     );
   });
 
@@ -203,7 +203,7 @@ describe('選択画面の収集警告', () => {
 
   test('通信失敗による打ち切りの後に一覧ページの失敗件数を表示する', () => {
     expect(buildReviewWarning({ ...base, stoppedReason: 'transport-exhausted', failedPageCount: 1 })).toBe(
-      '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)\n取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)',
+      '通信に失敗したため収集を途中で打ち切りました (取得できた分だけを表示しています)\n読み込めなかった投稿一覧: 1 ページ (含まれていた投稿の数は不明)',
     );
   });
 
@@ -248,7 +248,7 @@ describe('支援プランの範囲外などで閲覧できない投稿の行 (bu
 describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => {
   test('見出し文言が仕様どおりである (完全一致)', () => {
     expect(COMPLETE_HEADLINE).toBe('ダウンロードが完了しました');
-    expect(PARTIAL_FILE_FAILURE_HEADLINE).toBe('一部取得できませんでした');
+    expect(PARTIAL_FILE_FAILURE_HEADLINE).toBe('ZIP を保存しました (一部は取得できませんでした)');
     expect(RATE_LIMIT_EXHAUSTED_HEADLINE).toBe('レート制限のため途中で打ち切りました (取得できた分のみ保存しています)');
     expect(TRANSPORT_EXHAUSTED_HEADLINE).toBe(
       '通信に失敗したため途中で打ち切りました (取得できた分のみ保存しています)',
@@ -308,7 +308,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     expect(message.split('\n')[0]).toBe(NOTHING_SAVED_HEADLINE);
   });
 
-  test('履歴の更新に失敗しても見出しは変わらない (ZIP は保存できているので「一部取得できませんでした」にしないため)', () => {
+  test('履歴の更新に失敗しても見出しは変わらない (ZIP は保存できているので「一部は取得できませんでした」にしないため)', () => {
     const message = buildCompleteMessage({ ...base, historyError: 'storage が一杯です' });
 
     expect(message.split('\n')[0]).toBe(COMPLETE_HEADLINE);
@@ -348,7 +348,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
   // 変える。以前は failedFileCount のみを見ていたため、本文に欠落の行があるのに
   // 見出しが「完了しました」のままになる矛盾があった。
 
-  test('本文を取得できなかった投稿のみ: 見出しが一部取得できませんでしたに変わる', () => {
+  test('本文を取得できなかった投稿のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({
       ...base,
       postFailures: emptyPostFailures({ unavailable: 2, unavailableMissingBody: 2 }),
@@ -378,28 +378,28 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     );
   });
 
-  test('未対応の本文形式 (unsupported) のみ: 見出しが一部取得できませんでしたに変わる', () => {
+  test('未対応の本文形式 (unsupported) のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, postFailures: emptyPostFailures({ unsupported: 3 }) });
     expect(message).toBe(
       `${PARTIAL_FILE_FAILURE_HEADLINE}\n未対応の本文形式: 3 件 (拡張機能の更新が必要な可能性があります)`,
     );
   });
 
-  test('API 通信に失敗した投稿のみ: 見出しが一部取得できませんでしたに変わる', () => {
+  test('API 通信に失敗した投稿のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, postFailures: emptyPostFailures({ apiFailed: 4 }) });
     expect(message).toBe(
       `${PARTIAL_FILE_FAILURE_HEADLINE}\nAPI 通信に失敗した投稿: 4 件 (時間を置いて再試行してください)`,
     );
   });
 
-  test('取得できなかった一覧ページのみ: 見出しが一部取得できませんでしたに変わる', () => {
+  test('読み込めなかった投稿一覧のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, failedPageCount: 5 });
     expect(message).toBe(
-      `${PARTIAL_FILE_FAILURE_HEADLINE}\n取得できなかった一覧ページ: 5 ページ (欠落した投稿数は不明)`,
+      `${PARTIAL_FILE_FAILURE_HEADLINE}\n読み込めなかった投稿一覧: 5 ページ (含まれていた投稿の数は不明)`,
     );
   });
 
-  test('ZIP フェーズのファイル欠落 (カバー画像含む) のみ: 見出しが一部取得できませんでしたに変わる', () => {
+  test('ZIP フェーズのファイル欠落 (カバー画像含む) のみ: 見出しで一部を取得できなかったと示す', () => {
     const message = buildCompleteMessage({ ...base, failedFileCount: 3 });
     expect(message).toBe(
       `${PARTIAL_FILE_FAILURE_HEADLINE}\n取得できなかったファイル: 3 件 (カバー画像含む。時間を置いて再試行してください)`,
@@ -425,7 +425,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
         '本文を取得できなかった投稿: 1 件',
         '未対応の本文形式: 2 件 (拡張機能の更新が必要な可能性があります)',
         'API 通信に失敗した投稿: 3 件 (時間を置いて再試行してください)',
-        '取得できなかった一覧ページ: 4 ページ (欠落した投稿数は不明)',
+        '読み込めなかった投稿一覧: 4 ページ (含まれていた投稿の数は不明)',
         '取得できなかったファイル: 5 件 (カバー画像含む。時間を置いて再試行してください)',
       ].join('\n'),
     );
@@ -450,7 +450,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     );
   });
 
-  test('中断 (「ここまでで終了」) かつ失敗ゼロは PARTIAL_DOWNLOAD_MESSAGE のみ (断定しない文言を維持)', () => {
+  test('中断 (「ここまでの分を保存して終了」) かつ失敗ゼロは PARTIAL_DOWNLOAD_MESSAGE のみ (断定しない文言を維持)', () => {
     expect(buildCompleteMessage({ ...base, aborted: true })).toBe(PARTIAL_DOWNLOAD_MESSAGE);
   });
 
@@ -475,11 +475,11 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     expect(message).toBe(
       `${PARTIAL_DOWNLOAD_MESSAGE}\n` +
         '本文を取得できなかった投稿: 9 件\n' +
-        '取得できなかった一覧ページ: 3 ページ (欠落した投稿数は不明)',
+        '読み込めなかった投稿一覧: 3 ページ (含まれていた投稿の数は不明)',
     );
   });
 
-  // 収集フェーズの打ち切り (stoppedReason) は、その後 ZIP フェーズで「ここまでで終了」が
+  // 収集フェーズの打ち切り (stoppedReason) は、その後 ZIP フェーズで「ここまでの分を保存して終了」が
   // 押されて中断したかどうかに関わらず最優先の見出しになる (非中断時と同じ見出し)。
   test('収集フェーズの打ち切り (stoppedReason) は ZIP フェーズの中断より優先される (見出しは非中断時と同じ)', () => {
     const message = buildCompleteMessage({
@@ -505,7 +505,7 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
         RATE_LIMIT_EXHAUSTED_HEADLINE,
         PARTIAL_DOWNLOAD_MESSAGE,
         '本文を取得できなかった投稿: 1 件',
-        '取得できなかった一覧ページ: 2 ページ (欠落した投稿数は不明)',
+        '読み込めなかった投稿一覧: 2 ページ (含まれていた投稿の数は不明)',
         '取得できなかったファイル: 3 件 (カバー画像含む。時間を置いて再試行してください)',
       ].join('\n'),
     );

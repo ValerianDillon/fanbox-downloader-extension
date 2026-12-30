@@ -190,7 +190,7 @@ export function formatDownloadLog(message: string): string {
   const post = /^(.*) \((\d+)\/(\d+)\)$/u.exec(message);
   if (post && !post[1].startsWith('download ')) return `投稿 ${post[2]}/${post[3]}: ${post[1]}`;
   const file = /^download (.*) \((\d+)\/(\d+)\)$/u.exec(message);
-  if (file) return `取得 ${file[2]}/${file[3]}: ${file[1]}`;
+  if (file) return `ファイル ${file[2]}/${file[3]}: ${file[1]}`;
   const cover = /^download (.+)$/u.exec(message);
   if (cover) return `取得: ${cover[1]}`;
   const failed = /^(.+)のダウンロードに失敗$/u.exec(message);
