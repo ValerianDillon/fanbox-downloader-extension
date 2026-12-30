@@ -126,6 +126,11 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     // 狭くしても、絞り込みの欄などが横にはみ出さない
     const overflow = await overlay.locator('.panel-body').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBe(0);
+    // 開いた説明の保存ボタンへフォーカスを移したとき、ボタン全体が見える
+    await overlay.getByRole('button', { name: '投稿情報の書き出し' }).click();
+    const save = overlay.getByRole('button', { name: 'ファイルに保存' });
+    await expect(save).toBeFocused();
+    await expect(save).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).height).toBe(850);
     expectBox(await boxOf(frame), reviewBox);

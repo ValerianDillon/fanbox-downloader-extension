@@ -1189,7 +1189,7 @@ export class OverlayController {
       if (exportPanel.hidden) return;
       // 説明は一覧の後ろに開き、Tab の順では確定ボタンが先になるので、フォーカスを移す
       exportPanel.scrollIntoView({ block: 'nearest' });
-      exportBtn.focus({ preventScroll: true });
+      exportBtn.focus();
     });
     exportToggle.setAttribute('aria-expanded', 'false');
 

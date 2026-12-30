@@ -504,6 +504,7 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     await expectMatchedActions(true);
     await selectMatched.click();
     // 絞り込みで隠れていても保存される投稿の件数を示す
+    await expect(hiddenSelected).toBeVisible();
     await expect(hiddenSelected).toHaveText('表示していない投稿も 1 件選択中');
     await search.fill('');
     await expectMatchedActions(false);
