@@ -8,6 +8,7 @@ import {
   PAGINATE_URL,
   PLANS_RESPONSE,
   PLANS_URL,
+  POST_B_COVER_URL,
   POST_B_FILE_URL,
   POST_INFO_RESPONSE_A,
   POST_INFO_RESPONSE_B,
@@ -44,10 +45,11 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
   try {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await confirmReview(session);
+    await overlay.locator('.log-details > summary').click();
 
     const log = overlay.locator('#dl-log');
     const lines = log.locator('> div');
-    await expect(lines.first()).toHaveText('ZIP 作成開始: @testcreator / 投稿 2 件 / 添付 2 件');
+    await expect(lines.first()).toHaveText('ZIP 作成開始: @testcreator / 投稿 2 件 / ファイル 2 件');
     await lines.first().evaluate((el) => el.setAttribute('data-first', '1'));
     // この fixture の行数ではあふれないので、欄を低くして末尾への追従を見る
     await log.evaluate((el: HTMLElement) => {
@@ -55,7 +57,9 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
     });
 
     held.get(firstUrl)?.resolve();
-    await expect(lines.last()).toHaveText('取得 1/1: 002.pdf');
+    await expect(lines.last()).toHaveText('ファイル 1/1: 002.pdf');
+    await expect(overlay.locator('#dl-post')).toHaveText(/^投稿 2\/2: /);
+    await expect(overlay.locator('#dl-current')).toHaveText('ファイル 1/1: 002.pdf');
     // 先に出した行を作り直さない
     await expect(lines.first()).toHaveAttribute('data-first', '1');
     expect(await log.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
@@ -72,6 +76,28 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
     expect(copied.trimEnd().split('\n')).toEqual(expected);
   } finally {
     for (const { resolve } of held.values()) resolve();
+    await closeSession(session);
+  }
+});
+
+test('添付を選ばないダウンロードでも、終えた投稿の数で割合が進む', async () => {
+  const cover = Promise.withResolvers<void>();
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'progress-without-files', {
+    routeOverride: async (_route: Route, url) => {
+      if (url === POST_B_COVER_URL) await cover.promise;
+      return false;
+    },
+  });
+  const { overlay } = session;
+
+  try {
+    await expect(overlay.locator('#review-confirm')).toBeEnabled({ timeout: 30_000 });
+    for (const box of await overlay.locator('#review-extension-list input').all()) await box.uncheck();
+    await confirmReview(session);
+    await expect(overlay.locator('#dl-post')).toHaveText(/^投稿 2\/2: /);
+    await expect(overlay.locator('#dl-percent')).toHaveText('50%');
+  } finally {
+    cover.resolve();
     await closeSession(session);
   }
 });

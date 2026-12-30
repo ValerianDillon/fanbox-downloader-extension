@@ -1,5 +1,6 @@
 import type { PageType } from './fanbox/api';
 import { OverlayController } from './overlay';
+import { createIcon } from './panel-parts';
 import { SHADOW_ROOT_MODE } from './test-hooks';
 
 const FAB_STYLES = `
@@ -19,18 +20,19 @@ const FAB_STYLES = `
     width: 56px;
     height: 56px;
     border-radius: 50%;
-    background: #4caf50;
+    background: #1f75bc;
     color: #fff;
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-    font-size: 24px;
-    font-family: system-ui, sans-serif;
-    transition: transform 0.2s, background 0.2s;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+    transition: background 0.2s;
     box-sizing: border-box;
   }
   button:hover {
-    transform: scale(1.1);
-    background: #43a047;
+    background: #185182;
+  }
+  button:focus-visible {
+    outline: 2px solid #1f75bc;
+    outline-offset: 2px;
   }
 `;
 
@@ -63,8 +65,8 @@ export class FabManager {
       this.fabShadow.appendChild(style);
 
       const button = document.createElement('button');
-      button.textContent = '\u2B07';
-      button.title = 'FANBOX Downloader';
+      button.appendChild(createIcon('download'));
+      button.title = 'FANBOX Downloader を開く';
       button.addEventListener('click', () => {
         this.overlayController?.showPanel();
       });

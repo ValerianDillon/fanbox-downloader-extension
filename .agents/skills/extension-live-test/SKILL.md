@@ -39,10 +39,10 @@ description: 実 FANBOX (https://www.fanbox.cc/) を相手に拡張を実ブラ�
 ## 拡張の操作レシピ
 
 1. 対象クリエイターのページ (`https://www.fanbox.cc/@<creatorId>` または `<creatorId>.fanbox.cc`) を開く
-2. 拡張の FAB ボタン (画面右下 `bottom: 24px; right: 24px` に固定表示、`src/content/fab.ts`) をクリックする。通常ビルドの shadow root は closed のため DOM セレクタでは shadow 内に届かない。closed shadow root でも accessibility tree には露出するため、`snapshot -i` を撮ると FAB は `button "⬇"` として `@eN` 参照付きで現れる。表示された参照を `agent-browser --session fanbox-live --cdp 9222 click @eN` に渡す
+2. 拡張の FAB ボタン (画面右下 `bottom: 24px; right: 24px` に固定表示、`src/content/fab.ts`) をクリックする。通常ビルドの shadow root は closed のため DOM セレクタでは shadow 内に届かない。closed shadow root でも accessibility tree には露出するため、`snapshot -i` を撮ると FAB は `button "FANBOX Downloader を開く"` として `@eN` 参照付きで現れる。表示された参照を `agent-browser --session fanbox-live --cdp 9222 click @eN` に渡す
 3. overlay パネルで収集対象を最小限に設定して実行し、進行は overlay の表示で確認する
-   - 「取得件数上限」は「`addByPostInfo` が `'added'` を返した投稿の件数」の上限であり、試行回数の上限ではない (`DownloadManage.decrementLimit` は登録成功時のみ減算する)。支援していないクリエイターでは投稿がほぼ登録できず上限に到達しないため、上限 1 に設定しても全投稿分の `post.info` を発行する。実 API への負荷を最小化したいなら、自分が支援していて数投稿だけ登録できるクリエイターを選ぶか、投稿数の少ないクリエイターを選ぶ
-4. 保存ステップ (`pickSaveHandle` → `showSaveFilePicker`, `src/content/downloader.ts`) はネイティブのファイル保存ダイアログを要求するため、headless では完走できない。実測では headless Chromium の `showSaveFilePicker` は即座に `AbortError` を投げる。保存先の取得は収集後の review で「ダウンロード開始」を押した時点なので、通常ビルドの headless でも収集、選択 UI、投稿情報の export までは確認できる。保存まで確認したい場合は headed で行う
+   - 「収集する件数の上限」は「`addByPostInfo` が `'added'` を返した投稿の件数」の上限であり、試行回数の上限ではない (`DownloadManage.decrementLimit` は登録成功時のみ減算する)。支援していないクリエイターでは投稿がほぼ登録できず上限に到達しないため、上限 1 に設定しても全投稿分の `post.info` を発行する。実 API への負荷を最小化したいなら、自分が支援していて数投稿だけ登録できるクリエイターを選ぶか、投稿数の少ないクリエイターを選ぶ
+4. 保存ステップ (`pickSaveHandle` → `showSaveFilePicker`, `src/content/downloader.ts`) はネイティブのファイル保存ダイアログを要求するため、headless では完走できない。実測では headless Chromium の `showSaveFilePicker` は即座に `AbortError` を投げる。保存先の取得は収集後の review で「ダウンロード (N 件)」を押した時点なので、通常ビルドの headless でも収集、選択 UI、投稿情報の export までは確認できる。保存まで確認したい場合は headed で行う
 
 ### headless で ZIP 生成まで観測したい場合はテストビルドを使う
 
@@ -105,7 +105,7 @@ headless Chromium は UA が `HeadlessChrome/...` になり、Cloudflare のボ�
 | 収集 216 件中の `post.info` 失敗 | 34 件 | 0 件 |
 | 収集 73 件中の `post.info` 失敗 (別クリエイター、2026-08-16) | 65 件 | 0 件 |
 
-つまり **headless で観測した「API 通信に失敗した投稿」は拡張の不具合ではなくボット判定である可能性が高い**。失敗率や通信エラーを評価したいときは headed で確認する。UI の遷移や状態管理の確認だけなら headless で足りる。
+つまり **headless で観測した「読み込めなかった投稿」は拡張の不具合ではなくボット判定である可能性が高い**。失敗率や通信エラーを評価したいときは headed で確認する。UI の遷移や状態管理の確認だけなら headless で足りる。
 
 ## 実 API のレスポンス形状を観測する (service worker 経由)
 
@@ -155,7 +155,7 @@ bun scripts/live-cdp-eval.ts sw "(async()=>{const r=await chrome.storage.local.g
 bun scripts/live-cdp-eval.ts sw "(async()=>{const r=await chrome.storage.local.get(null);const m=Object.entries(r).filter(([k])=>k.startsWith('fbdlDiag:')).flatMap(([,v])=>v.events).filter(e=>e.type==='media');return {total:m.length, byStatus:m.reduce((c,x)=>(c[x.status]=(c[x.status]??0)+1,c),{}), hosts:[...new Set(m.map(x=>x.host))]};})()"
 ```
 
-記録を消すときは設定画面の「診断ログを消す」を使う。
+記録を消すときは設定画面の「診断ログを削除」を使う。
 service worker から直接キーを消すと、service worker が覚えている大きさと合わなくなる。
 
 記録する値と時間の意味は `.claude/rules/diagnostics.md` にある。

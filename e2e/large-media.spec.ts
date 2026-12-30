@@ -447,8 +447,8 @@ test.describe('Issue #22: 大きいファイルの分割転送', () => {
       // service worker は fetch の前に activeStreams を増やすので、要求がまだ届いていないことがある
       await expect.poll(() => slowRequests).toBe(1);
 
-      // ZIP フェーズ (downloading 状態) の中断ボタンは「ここまでで終了」
-      await overlay.getByRole('button', { name: 'ここまでで終了' }).click();
+      // ZIP フェーズ (downloading 状態) の中断ボタンは「ここまでの分を保存して終了」
+      await overlay.getByRole('button', { name: 'ここまでの分を保存して終了' }).click();
 
       // 中断 → content script が Port を切断 → service worker が fetch を abort → ストリーム終了。
       // fetch が abort されていなければ、応答は 20 秒後まで返らないので activeStreams は 1 のまま残る

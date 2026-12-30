@@ -842,7 +842,7 @@ describe('Issue #14: ApiShapeError の fields (想定と違ったフィールド
 
   test('JSON として読めないレスポンスは ResponseParseError になる', async () => {
     // JSON.parse の SyntaxError をそのまま投げると、呼び出し側の型による判定を
-    // すり抜け、「未対応のレスポンス形式のため中断しました」に乗らない。
+    // すり抜け、「未対応のデータ形式のため中断しました」に乗らない。
     // 形状の不一致 (ApiShapeError) と型を分けているのは、本文を読めなかったのか
     // 読めた本文が想定と違ったのかで原因の切り分け先が変わるため
     nextResponse = { ok: true, status: 200, retryAfter: null, body: '{ broken' };

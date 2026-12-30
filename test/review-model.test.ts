@@ -4,7 +4,7 @@ import {
   countContentAvailability,
   countSelection,
   createInitialSelection,
-  describeRenderedRange,
+  describeMatchedCount,
   describeSelectionCounts,
   describeSizeEstimate,
   effectivePostIds,
@@ -228,7 +228,20 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 0,
       }),
-    ).toBe('メディアファイルなし (投稿本文と post.json を保存)');
+    ).toBe('画像・添付ファイルなし (投稿本文と post.json を保存)');
+  });
+
+  test('サイズの分かる分と分からない件数を分けて示し、合計を断定しない', () => {
+    expect(
+      describeSizeEstimate({
+        postCount: 1,
+        bodyCount: 1,
+        fileCount: 3,
+        coverCount: 0,
+        knownSizeBytes: 1536,
+        unknownSizeCount: 2,
+      }),
+    ).toBe('サイズが分かる分は 1.5 KiB、ほか 2 件は不明');
   });
 
   test('画像とカバーのサイズが API から得られない理由を表示する', () => {
@@ -241,10 +254,10 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 2,
       }),
-    ).toBe('サイズ不明 2 件 (画像とカバーは API にサイズ情報なし)');
+    ).toBe('サイズ不明 2 件 (画像とカバーは事前にサイズが分かりません)');
   });
 
-  test('件数と描画範囲を表示する', () => {
+  test('件数と、絞り込みに一致した件数を表示する', () => {
     expect(
       describeSelectionCounts({
         postCount: 3,
@@ -254,8 +267,9 @@ describe('表示文言', () => {
         knownSizeBytes: 0,
         unknownSizeCount: 0,
       }),
-    ).toBe('投稿 3 件、本文 2 件、添付 5 件、カバー 2 件');
-    expect(describeRenderedRange(37, 37)).toBe('37 / 37 件を表示');
+    ).toBe('投稿 3 件、本文 2 件、ファイル 5 件、カバー 2 件');
+    expect(describeMatchedCount(37, 37, false)).toBe('投稿 37 件');
+    expect(describeMatchedCount(8, 37, true)).toBe('投稿 37 件中 8 件を表示');
   });
 });
 

@@ -158,7 +158,8 @@ export function countSelection(posts: readonly PostSummary[], selection: ReviewS
   return counts;
 }
 
-function localDateKey(value: string | undefined): string | null {
+/** 一覧の行の日付と絞り込みの日付を揃えるため、どちらもこれで現地の日付にする。 */
+export function localDateKey(value: string | undefined): string | null {
   if (value === undefined) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
@@ -216,19 +217,19 @@ export function formatByteSize(bytes: number): string {
 }
 
 export function describeSelectionCounts(counts: SelectionCounts): string {
-  return `投稿 ${counts.postCount} 件、本文 ${counts.bodyCount} 件、添付 ${counts.fileCount} 件、カバー ${counts.coverCount} 件`;
+  return `投稿 ${counts.postCount} 件、本文 ${counts.bodyCount} 件、ファイル ${counts.fileCount} 件、カバー ${counts.coverCount} 件`;
 }
 
 export function describeSizeEstimate(counts: SelectionCounts): string {
   if (counts.fileCount === 0 && counts.coverCount === 0) {
-    return counts.bodyCount > 0 ? 'メディアファイルなし (投稿本文と post.json を保存)' : '保存対象がありません';
+    return counts.bodyCount > 0 ? '画像・添付ファイルなし (投稿本文と post.json を保存)' : '保存対象がありません';
   }
   if (counts.unknownSizeCount === 0) return `合計 ${formatByteSize(counts.knownSizeBytes)}`;
   if (counts.knownSizeBytes === 0)
-    return `サイズ不明 ${counts.unknownSizeCount} 件 (画像とカバーは API にサイズ情報なし)`;
-  return `既知分 ${formatByteSize(counts.knownSizeBytes)}、サイズ不明 ${counts.unknownSizeCount} 件 (合計は不明)`;
+    return `サイズ不明 ${counts.unknownSizeCount} 件 (画像とカバーは事前にサイズが分かりません)`;
+  return `サイズが分かる分は ${formatByteSize(counts.knownSizeBytes)}、ほか ${counts.unknownSizeCount} 件は不明`;
 }
 
-export function describeRenderedRange(matchedCount: number, renderedCount: number): string {
-  return `${renderedCount} / ${matchedCount} 件を表示`;
+export function describeMatchedCount(matchedCount: number, totalCount: number, isFiltered: boolean): string {
+  return isFiltered ? `投稿 ${totalCount} 件中 ${matchedCount} 件を表示` : `投稿 ${totalCount} 件`;
 }

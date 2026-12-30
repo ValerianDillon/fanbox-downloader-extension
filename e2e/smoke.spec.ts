@@ -234,7 +234,7 @@ test('取得できた投稿がすべて前回保存済みでも一覧ページ�
       .poll(() => page.evaluate(readTestState), { timeout: 30_000 })
       .toMatchObject({ overlayState: 'review', addedPostCount: '2', selectedPostCount: '0' });
     const warning = overlay.locator('#review-warning');
-    const line = '取得できなかった一覧ページ: 1 ページ (欠落した投稿数は不明)';
+    const line = '読み込めなかった投稿一覧: 1 ページ (含まれていた投稿の数は不明)';
     await expect(warning).toBeVisible();
     await expect(warning).toContainText(line);
     await overlay.getByRole('button', { name: '全選択' }).click();
@@ -302,10 +302,12 @@ test('登録できた投稿が 0 件のとき ZIP を生成せず保存しない
     expect(state.failedFileCount, 'ZIP フェーズの集計が publish された (downloadAsZip に入ってしまった)').toBeNull();
     expect(state.fetchedUrls, 'ZIP フェーズのファイル取得が発生した').toBeNull();
 
-    await expect(overlay.locator('.result-text')).toHaveText(
-      '保存できる投稿がなかったため ZIP を保存しませんでした\n' +
-        '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
+    await expect(overlay.locator('.result-text strong')).toHaveText(
+      '保存できる投稿がなかったため ZIP を保存しませんでした',
     );
+    await expect(overlay.locator('.result-text li')).toHaveText([
+      '支援プランの範囲外などで閲覧できない投稿: 2 件 (保存の対象外です)',
+    ]);
 
     expect(unexpectedRequests, `予期しないリクエストが発生した: ${unexpectedRequests.join(', ')}`).toEqual([]);
   } finally {
@@ -388,9 +390,10 @@ test('ZIP の書き込みに失敗したら空の保存先を消し、理由と�
       .toMatchObject({ overlayState: 'complete', error: '1', zipDone: null });
 
     await expect(page.locator('html')).toHaveAttribute('data-fbdl-save-file-removed', '1');
-    await expect(overlay.locator('.result-text')).toHaveText(
-      'エラーが発生しました: テスト用の書き込みの失敗 ZIP は保存できていません。保存先に残った空のファイルは削除しました。',
-    );
+    await expect(overlay.locator('.result-text strong')).toHaveText('エラーが発生しました: テスト用の書き込みの失敗');
+    await expect(overlay.locator('.result-text li')).toHaveText([
+      'ZIP は保存できていません。保存先に残った空のファイルは削除しました。',
+    ]);
   } finally {
     await context.close();
     await rm(userDataDir, { recursive: true, force: true });
@@ -482,14 +485,30 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     const row = (title: string) => overlay.locator('.review-post-list > li', { hasText: title });
     const checkbox = (title: string) => row(title).locator('input[type="checkbox"]');
 
-    await expect(selectOnlyMatched).toBeDisabled();
+    const hiddenSelected = overlay.locator('#review-hidden-selected');
+    // 検索結果への操作は、絞り込んでいる間だけ出す
+    const matchedActions = [selectMatched, overlay.locator('#review-clear-matched'), selectOnlyMatched];
+    const expectMatchedActions = async (visible: boolean) => {
+      for (const action of matchedActions) {
+        await expect(action).toHaveCount(1);
+        await expect(action).toBeVisible({ visible });
+      }
+    };
+    await expectMatchedActions(false);
+    await expect(hiddenSelected).toBeHidden();
 
     // 足す操作は、一致しない投稿の選択を残す
     await checkbox('バナナ').uncheck();
     await search.fill('バナナ');
     await expect(row('リンゴ')).toHaveCount(0);
+    await expectMatchedActions(true);
     await selectMatched.click();
+    // 絞り込みで隠れていても保存される投稿の件数を示す
+    await expect(hiddenSelected).toBeVisible();
+    await expect(hiddenSelected).toHaveText('表示していない投稿も 1 件選択中');
     await search.fill('');
+    await expectMatchedActions(false);
+    await expect(hiddenSelected).toBeHidden();
     await expect(checkbox('リンゴ')).toBeChecked();
     await expect(checkbox('バナナ')).toBeChecked();
 
@@ -498,6 +517,7 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     await search.fill('バナナ');
     await expect(row('リンゴ')).toHaveCount(0);
     await selectOnlyMatched.click();
+    await expect(hiddenSelected).toBeHidden();
     await search.fill('');
     await expect(checkbox('リンゴ')).not.toBeChecked();
     await expect(checkbox('バナナ')).toBeChecked();
