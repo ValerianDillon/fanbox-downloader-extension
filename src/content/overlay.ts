@@ -27,11 +27,13 @@ import { acquireHistoryForCollect, createSavedPostCheck, historyForCollect, prep
 import { buildObservationUpdate, buildSaveUpdate } from './history-update';
 import css from './overlay.css' with { type: 'text' };
 import { PanelFrame } from './panel-frame';
+import type { PanelKind } from './panel-layout';
+import { buildNumberInput, buildProgressBar, buildSettingRow, buildSwitch, createIcon } from './panel-parts';
 import {
   countContentAvailability,
   countSelection,
   createInitialSelection,
-  describeRenderedRange,
+  describeMatchedCount,
   describeSelectionCounts,
   describeSizeEstimate,
   effectivePostIds,
@@ -350,6 +352,12 @@ function buildDownloadOutcome(params: CompleteMessageParams): string {
   return `${headline}${detailSuffix}`;
 }
 
+/** 完了画面のアイコンと色。文言を組み立てた buildCompleteMessage の見出しから決め、分岐を二重に持たない */
+export function completeTone(message: string): 'success' | 'caution' {
+  const [headline] = message.split('\n', 1);
+  return headline === COMPLETE_HEADLINE || headline === ALREADY_SAVED_HEADLINE ? 'success' : 'caution';
+}
+
 function isSamePage(a: PageType, b: PageType): boolean {
   const postIdOf = (page: PageType) => (page?.type === 'post' ? page.postId : undefined);
   return a?.creatorId === b?.creatorId && postIdOf(a) === postIdOf(b);
@@ -464,7 +472,8 @@ type PreparedDownload = {
 type PostRow = {
   readonly item: HTMLLIElement;
   readonly box: HTMLInputElement;
-  readonly meta: HTMLSpanElement;
+  /** 「前回保存済み」のラベル */
+  readonly saved: HTMLSpanElement;
 };
 
 /**
@@ -706,118 +715,131 @@ export class OverlayController {
     this.renderSettings();
   }
 
+  /** 見出しを描き、中身を入れる要素を返す */
+  private openScreen(panel: HTMLElement, kind: PanelKind, title: string, closable: boolean): HTMLElement {
+    this.frame.showScreen(kind);
+    const h2 = document.createElement('h2');
+    h2.textContent = title;
+    panel.appendChild(h2);
+    if (closable) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn-close';
+      closeBtn.title = '閉じる';
+      closeBtn.setAttribute('aria-label', '閉じる');
+      closeBtn.appendChild(createIcon('close', 20));
+      closeBtn.addEventListener('click', () => this.hidePanel());
+      panel.appendChild(closeBtn);
+    }
+    const body = document.createElement('div');
+    body.className = 'panel-body';
+    panel.appendChild(body);
+    return body;
+  }
+
+  /** スクロールしても残る下端に、操作を並べる */
+  private appendFooter(panel: HTMLElement, ...children: HTMLElement[]) {
+    const footer = document.createElement('div');
+    footer.className = 'panel-footer';
+    footer.append(...children);
+    panel.appendChild(footer);
+  }
+
   private renderSettings() {
     if (!this.panelEl || !this.pageType) return;
     const isCreator = this.pageType.type === 'creator';
-    this.frame.showScreen('other');
+    const body = this.openScreen(this.panelEl, 'other', 'FANBOX Downloader', true);
 
-    const h2 = document.createElement('h2');
-    h2.textContent = 'FANBOX Downloader';
-    this.panelEl.appendChild(h2);
-
-    const desc = document.createElement('p');
-    desc.textContent = isCreator
+    const target = document.createElement('p');
+    target.className = 'panel-target';
+    target.textContent = isCreator
       ? `@${this.pageType.creatorId} の全投稿を収集`
       : `投稿 #${this.pageType.type === 'post' ? this.pageType.postId : ''} を収集`;
-    this.panelEl.appendChild(desc);
+    body.appendChild(target);
+
+    const group = document.createElement('div');
+    group.className = 'setting-group';
+    body.appendChild(group);
+    const advanced = document.createElement('details');
+    advanced.className = 'settings-advanced';
+    const advancedSummary = document.createElement('summary');
+    advancedSummary.textContent = '詳細設定と診断ログ';
+    const advancedGroup = document.createElement('div');
+    advancedGroup.className = 'setting-group';
+    advanced.append(advancedSummary, advancedGroup);
+    body.appendChild(advanced);
 
     let ignoreFreeCheckbox: HTMLInputElement | undefined;
     let limitInput: HTMLInputElement | undefined;
     let intervalInput: HTMLInputElement | undefined;
-    let mediaConcurrencyInput: HTMLInputElement | undefined;
 
     if (isCreator) {
-      const freeLabel = document.createElement('label');
-      ignoreFreeCheckbox = document.createElement('input');
-      ignoreFreeCheckbox.type = 'checkbox';
-      freeLabel.appendChild(ignoreFreeCheckbox);
-      freeLabel.appendChild(document.createTextNode('無料コンテンツを除外'));
-      this.panelEl.appendChild(freeLabel);
+      ignoreFreeCheckbox = buildSwitch();
+      group.appendChild(buildSettingRow('無料コンテンツを除外', ignoreFreeCheckbox));
 
-      const limitRow = document.createElement('div');
-      limitRow.className = 'setting-row';
-      const limitLabel = document.createElement('span');
-      limitLabel.textContent = '取得件数上限:';
-      limitInput = document.createElement('input');
-      limitInput.type = 'number';
-      limitInput.min = '0';
+      limitInput = buildNumberInput({ min: 0 });
       limitInput.placeholder = '無制限';
-      limitRow.appendChild(limitLabel);
-      limitRow.appendChild(limitInput);
-      this.panelEl.appendChild(limitRow);
+      group.appendChild(buildSettingRow('取得件数上限', limitInput));
 
-      const intervalRow = document.createElement('div');
-      intervalRow.className = 'setting-row';
-      const intervalLabel = document.createElement('span');
-      intervalLabel.textContent = '投稿情報 API 間隔(ms):';
-      intervalInput = document.createElement('input');
-      intervalInput.type = 'number';
-      intervalInput.min = '100';
-      intervalInput.max = '2000';
-      intervalInput.step = '50';
+      intervalInput = buildNumberInput({ min: 100, max: 2000, step: 50 });
       intervalInput.value = '500';
-      intervalRow.appendChild(intervalLabel);
-      intervalRow.appendChild(intervalInput);
-      this.panelEl.appendChild(intervalRow);
+      advancedGroup.appendChild(
+        buildSettingRow('投稿情報 API 間隔 (ms)', intervalInput, '1 件ずつ取得する間隔 (100〜2000 ms)'),
+      );
     }
-
-    const concurrencyRow = document.createElement('div');
-    concurrencyRow.className = 'setting-row';
-    const concurrencyLabel = document.createElement('span');
-    concurrencyLabel.textContent = 'メディア並列数:';
-    mediaConcurrencyInput = document.createElement('input');
-    mediaConcurrencyInput.type = 'number';
-    mediaConcurrencyInput.min = '1';
-    mediaConcurrencyInput.max = String(MAX_MEDIA_CONCURRENCY);
-    mediaConcurrencyInput.step = '1';
-    mediaConcurrencyInput.value = String(DEFAULT_MEDIA_CONCURRENCY);
-    concurrencyRow.appendChild(concurrencyLabel);
-    concurrencyRow.appendChild(mediaConcurrencyInput);
-    this.panelEl.appendChild(concurrencyRow);
 
     // 履歴の行は読み込みが済んでから埋める。ここでは器だけ置く
     const historyRow = document.createElement('div');
-    historyRow.className = 'setting-row';
     historyRow.id = 'history-row';
-    this.panelEl.appendChild(historyRow);
+    group.appendChild(historyRow);
     this.renderHistoryRow();
 
-    const importRow = document.createElement('div');
-    importRow.className = 'setting-row';
+    const mediaConcurrencyInput = buildNumberInput({ min: 1, max: MAX_MEDIA_CONCURRENCY, step: 1 });
+    mediaConcurrencyInput.value = String(DEFAULT_MEDIA_CONCURRENCY);
+    advancedGroup.appendChild(
+      buildSettingRow(
+        'メディア並列数',
+        mediaConcurrencyInput,
+        `画像やファイルを同時に取得する数 (1〜${MAX_MEDIA_CONCURRENCY})`,
+      ),
+    );
+
     const importInput = document.createElement('input');
     importInput.type = 'file';
     importInput.accept = '.json,application/json';
     importInput.hidden = true;
-    const importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'btn-secondary';
-    importBtn.textContent = '投稿情報ファイルを読み込む';
-    importBtn.addEventListener('click', () => importInput.click());
+    const importRow = document.createElement('div');
+    importRow.className = 'setting-row';
+    const importText = document.createElement('span');
+    importText.className = 'setting-text';
+    importText.textContent = '投稿情報ファイルを読み込む';
+    const importNote = document.createElement('span');
+    importNote.className = 'setting-note';
+    importNote.textContent =
+      'エクスポートしたファイルを使い、収集せずに選択画面へ進みます。このクリエイターのファイルだけ読み込めます。';
+    importText.appendChild(importNote);
+    const importBtn = this.buildActionButton('ファイルを選ぶ', () => importInput.click());
     importInput.addEventListener('change', () => {
       const file = importInput.files?.[0];
       importInput.value = '';
       if (file) void this.importCollectionFile(file, importBtn);
     });
-    importRow.appendChild(importBtn);
-    importRow.appendChild(importInput);
-    this.panelEl.appendChild(importRow);
+    importRow.append(importText, importBtn, importInput);
+    advancedGroup.appendChild(importRow);
 
     const importError = document.createElement('p');
     importError.className = 'review-error';
     importError.id = 'import-error';
     importError.hidden = true;
-    this.panelEl.appendChild(importError);
+    advancedGroup.appendChild(importError);
 
     const diagnosticsSection = document.createElement('section');
     diagnosticsSection.id = 'diagnostics';
-    diagnosticsSection.className = 'diagnostics-section';
-    this.panelEl.appendChild(diagnosticsSection);
+    advancedGroup.appendChild(diagnosticsSection);
     this.diagnosticsError = null;
     this.renderDiagnostics(null);
     void this.requestDiagnostics({ type: 'diagStatus' });
 
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
     const collectBtn = document.createElement('button');
     collectBtn.className = 'btn-primary';
     // 保存先の確保はここではなく review 画面の確定時に行うので、この操作は収集までしか進めない
@@ -828,7 +850,7 @@ export class OverlayController {
         isIgnoreFree: ignoreFreeCheckbox?.checked ?? false,
         limit: limitInput?.value ? Number.parseInt(limitInput.value, 10) : null,
         apiIntervalMs: intervalInput?.value ? Number.parseInt(intervalInput.value, 10) : null,
-        mediaConcurrency: mediaConcurrencyInput?.value
+        mediaConcurrency: mediaConcurrencyInput.value
           ? Number.parseInt(mediaConcurrencyInput.value, 10)
           : DEFAULT_MEDIA_CONCURRENCY,
       };
@@ -836,15 +858,7 @@ export class OverlayController {
         (this.shadowRoot.getElementById('history-ignore') as HTMLInputElement | null)?.checked ?? false;
       this.startCollecting(settings, ignoreHistory);
     });
-    btnRow.appendChild(collectBtn);
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'btn-secondary';
-    cancelBtn.textContent = '閉じる';
-    cancelBtn.addEventListener('click', () => this.hidePanel());
-    btnRow.appendChild(cancelBtn);
-
-    this.panelEl.appendChild(btnRow);
+    this.appendFooter(this.panelEl, collectBtn);
   }
 
   /**
@@ -857,35 +871,31 @@ export class OverlayController {
   private renderHistoryRow() {
     const row = this.shadowRoot.getElementById('history-row');
     if (!row) return;
-    row.innerHTML = '';
+    const summary = document.createElement('div');
+    summary.className = 'setting-row';
+    const text = document.createElement('span');
+    text.className = 'setting-text';
+    summary.appendChild(text);
+    row.replaceChildren(summary);
     if (!this.historyLoaded) {
-      row.textContent = '前回保存済みの記録を確認中...';
+      text.textContent = '前回保存済みの記録を確認中';
       return;
     }
     const savedCount = this.history?.saved.length ?? 0;
     if (savedCount === 0) {
-      row.textContent = '前回保存済みの記録はありません (全件を取得します)';
+      text.textContent = '前回保存済みの記録はありません (全件を取得します)';
       return;
     }
 
-    const summary = document.createElement('span');
-    summary.textContent = `前回保存済み: ${savedCount} 投稿`;
-    row.appendChild(summary);
-
-    const ignoreLabel = document.createElement('label');
-    const ignoreBox = document.createElement('input');
-    ignoreBox.type = 'checkbox';
-    ignoreBox.id = 'history-ignore';
-    ignoreLabel.appendChild(ignoreBox);
-    ignoreLabel.appendChild(document.createTextNode('前回保存分も選択した状態で表示'));
-    row.appendChild(ignoreLabel);
-
-    const forgetBtn = document.createElement('button');
-    forgetBtn.className = 'btn-secondary';
+    text.textContent = `前回保存済み: ${savedCount} 投稿`;
+    const forgetBtn = this.buildActionButton('記録を削除', () => void this.forgetHistory(forgetBtn));
+    forgetBtn.classList.add('is-danger');
     forgetBtn.id = 'history-forget';
-    forgetBtn.textContent = '記録を削除';
-    forgetBtn.addEventListener('click', () => void this.forgetHistory(forgetBtn));
-    row.appendChild(forgetBtn);
+    summary.appendChild(forgetBtn);
+
+    const ignoreBox = buildSwitch();
+    ignoreBox.id = 'history-ignore';
+    row.appendChild(buildSettingRow('前回保存分も選択した状態で表示', ignoreBox));
   }
 
   /**
@@ -953,9 +963,7 @@ export class OverlayController {
     const focusedId = section.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement?.id : undefined;
     section.innerHTML = '';
 
-    const label = document.createElement('label');
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
+    const checkbox = buildSwitch();
     checkbox.id = 'diagnostics-enabled';
     checkbox.checked = status?.on ?? false;
     checkbox.disabled = status === null;
@@ -968,18 +976,16 @@ export class OverlayController {
       checkbox.disabled = true;
       void this.requestDiagnostics({ type: 'diagSetEnabled', on: !status?.on });
     });
-    label.appendChild(checkbox);
-    label.appendChild(document.createTextNode('診断ログを記録する'));
-    section.appendChild(label);
-
-    const note = document.createElement('p');
-    note.className = 'review-note';
-    note.textContent =
-      'エラーや遅さの原因を調べるために、時刻、かかった時間、件数、大きさ、エラーの種類をこのブラウザに保存します。クリエイター名、投稿名、URL、ファイル名は保存しません。外部へは送信しません。';
-    section.appendChild(note);
+    section.appendChild(
+      buildSettingRow(
+        '診断ログを記録する',
+        checkbox,
+        'エラーや遅さの原因を調べるために、時刻、かかった時間、件数、大きさ、エラーの種類をこのブラウザに保存します。クリエイター名、投稿名、URL、ファイル名は保存しません。外部へは送信しません。',
+      ),
+    );
 
     const row = document.createElement('div');
-    row.className = 'setting-row';
+    row.className = 'setting-actions';
     const hasRecords = (status?.count ?? 0) > 0;
     const exportBtn = this.buildActionButton('診断ログを書き出す', () => {
       exportBtn.disabled = true;
@@ -998,6 +1004,7 @@ export class OverlayController {
     row.appendChild(clearBtn);
     if (hasRecords) {
       const size = document.createElement('span');
+      size.className = 'setting-note';
       size.textContent = formatByteSize(status?.bytes ?? 0);
       row.appendChild(size);
     }
@@ -1078,20 +1085,16 @@ export class OverlayController {
 
   private renderCollecting() {
     if (!this.panelEl) return;
-    this.frame.showScreen('other');
+    const body = this.openScreen(this.panelEl, 'other', '投稿情報を収集中', false);
 
-    const h2 = document.createElement('h2');
-    h2.textContent = '投稿情報を収集中...';
-    this.panelEl.appendChild(h2);
+    const progress = document.createElement('p');
+    progress.className = 'progress-value';
+    progress.id = 'collect-progress';
+    progress.textContent = '準備中';
+    const { track, fill } = buildProgressBar('collect-progress-fill');
+    fill.classList.add('is-waiting');
+    body.append(progress, track);
 
-    const progressText = document.createElement('p');
-    progressText.className = 'progress-text';
-    progressText.id = 'collect-progress';
-    progressText.textContent = '準備中...';
-    this.panelEl.appendChild(progressText);
-
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
     const cancelBtn = document.createElement('button');
     cancelBtn.className = 'btn-secondary';
     cancelBtn.textContent = 'キャンセル';
@@ -1099,8 +1102,7 @@ export class OverlayController {
       this.collectAbort?.abort();
       this.hidePanel();
     });
-    btnRow.appendChild(cancelBtn);
-    this.panelEl.appendChild(btnRow);
+    this.appendFooter(this.panelEl, cancelBtn);
   }
 
   /**
@@ -1113,24 +1115,15 @@ export class OverlayController {
   private renderReview() {
     const ctx = this.review;
     if (!this.panelEl || !ctx) return;
-    this.frame.showScreen('review');
-
-    const h2 = document.createElement('h2');
-    h2.textContent = 'ダウンロード対象を選択';
-    this.panelEl.appendChild(h2);
+    const body = this.openScreen(this.panelEl, 'review', 'ダウンロード対象を選択', true);
 
     const warning = buildReviewWarning(ctx.result);
     if (warning) {
       const notice = document.createElement('p');
       notice.id = 'review-warning';
       notice.textContent = warning;
-      this.panelEl.appendChild(notice);
+      body.appendChild(notice);
     }
-
-    const counts = document.createElement('p');
-    counts.className = 'review-counts';
-    counts.id = 'review-counts';
-    this.panelEl.appendChild(counts);
 
     const restricted = buildRestrictedLine(ctx.result.postFailures);
     if (restricted) {
@@ -1138,51 +1131,49 @@ export class OverlayController {
       restrictedEl.className = 'progress-text';
       restrictedEl.id = 'review-restricted';
       restrictedEl.textContent = restricted;
-      this.panelEl.appendChild(restrictedEl);
+      body.appendChild(restrictedEl);
     }
 
-    const size = document.createElement('p');
-    size.className = 'progress-text';
-    size.id = 'review-size';
-    this.panelEl.appendChild(size);
-
-    const exportNote = document.createElement('p');
-    exportNote.className = 'review-note';
-    exportNote.textContent =
-      '投稿情報のエクスポートには投稿本文と直接メディア URL が含まれるため、公開しないでください。';
-    this.panelEl.appendChild(exportNote);
+    body.append(...this.buildContentSection(ctx), ...this.buildPostSection(ctx));
 
     const error = document.createElement('p');
     error.className = 'review-error';
     error.id = 'review-error';
     error.hidden = true;
-    this.panelEl.appendChild(error);
 
-    this.panelEl.appendChild(this.buildExtensionSection(ctx));
-    this.panelEl.appendChild(this.buildPostSection(ctx));
+    const exportPanel = document.createElement('div');
+    exportPanel.className = 'review-export';
+    exportPanel.hidden = true;
+    const exportNote = document.createElement('p');
+    exportNote.className = 'review-note';
+    exportNote.textContent =
+      'エクスポートしておくと、次回は収集せずにこの画面を開けます。投稿本文と画像・ファイルの直接リンクが含まれるため、公開しないでください。';
+    exportPanel.append(
+      exportNote,
+      this.buildActionButton('投稿情報をエクスポート', () => this.exportCollectionFile(ctx)),
+    );
 
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
+    const summary = document.createElement('div');
+    summary.className = 'review-summary';
+    const counts = document.createElement('p');
+    counts.className = 'review-counts';
+    counts.id = 'review-counts';
+    const size = document.createElement('p');
+    size.className = 'progress-text';
+    size.id = 'review-size';
+    summary.append(counts, size);
+
+    const exportToggle = this.buildActionButton('投稿情報のエクスポート', () => {
+      exportPanel.hidden = !exportPanel.hidden;
+      exportToggle.setAttribute('aria-expanded', String(!exportPanel.hidden));
+    });
+    exportToggle.setAttribute('aria-expanded', 'false');
+
     const confirmBtn = document.createElement('button');
     confirmBtn.className = 'btn-primary';
     confirmBtn.id = 'review-confirm';
-    confirmBtn.textContent = 'ダウンロード開始';
     confirmBtn.addEventListener('click', () => this.confirmReview(confirmBtn));
-    btnRow.appendChild(confirmBtn);
-
-    const exportBtn = document.createElement('button');
-    exportBtn.className = 'btn-secondary';
-    exportBtn.textContent = '投稿情報をエクスポート';
-    exportBtn.title = '投稿本文、アセット URL、選択前の収集情報を JSON ファイルへ保存します';
-    exportBtn.addEventListener('click', () => this.exportCollectionFile(ctx));
-    btnRow.appendChild(exportBtn);
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'btn-secondary';
-    cancelBtn.textContent = '閉じる';
-    cancelBtn.addEventListener('click', () => this.hidePanel());
-    btnRow.appendChild(cancelBtn);
-    this.panelEl.appendChild(btnRow);
+    this.appendFooter(this.panelEl, error, exportPanel, summary, exportToggle, confirmBtn);
 
     this.renderPostList();
     // 初期選択に対する導出もここから始める。ハンドラが読むだけで済む状態を最初から作る
@@ -1198,76 +1189,61 @@ export class OverlayController {
   }
 
   /** 投稿本文、カバー、添付拡張子の選択欄を組み立てる。 */
-  private buildExtensionSection(ctx: ReviewContext): HTMLElement {
-    const section = document.createElement('section');
-    section.className = 'review-section';
-
+  private buildContentSection(ctx: ReviewContext): HTMLElement[] {
+    const headingRow = document.createElement('div');
+    headingRow.className = 'review-heading';
     const heading = document.createElement('h3');
     heading.textContent = '保存する内容';
-    section.appendChild(heading);
-
     const note = document.createElement('p');
     note.className = 'review-note';
     note.textContent =
-      '件数は下で選択中の投稿だけから集計します。0 件の項目は一時的に無効になり、投稿を選び直すと以前の選択へ戻ります。';
-    section.appendChild(note);
+      '件数は選択中の投稿の合計です。0 件の項目は一時的に操作できなくなりますが、投稿を選び直すと元のオン/オフに戻ります。';
+    headingRow.append(heading, note);
 
-    const bodyLabel = document.createElement('label');
-    const bodyBox = document.createElement('input');
-    bodyBox.type = 'checkbox';
-    bodyBox.id = 'review-body';
-    bodyBox.addEventListener('change', () => {
-      ctx.selection.includeBody = bodyBox.checked;
-      this.onSelectionChanged();
-    });
-    bodyLabel.appendChild(bodyBox);
-    const bodyText = document.createElement('span');
-    bodyText.id = 'review-body-label';
-    bodyLabel.appendChild(bodyText);
-    section.appendChild(bodyLabel);
-
-    const coverLabel = document.createElement('label');
-    const coverBox = document.createElement('input');
-    coverBox.type = 'checkbox';
-    coverBox.id = 'review-cover';
-    coverBox.addEventListener('change', () => {
-      ctx.selection.includeCover = coverBox.checked;
-      this.onSelectionChanged();
-    });
-    coverLabel.appendChild(coverBox);
-    const coverText = document.createElement('span');
-    coverText.id = 'review-cover-label';
-    coverLabel.appendChild(coverText);
-    section.appendChild(coverLabel);
-
-    const list = document.createElement('div');
-    list.className = 'review-chip-list';
-    list.id = 'review-extension-list';
-    // 項目は全投稿の拡張子から決まり、選択では増減しない。件数と可否は renderContentOptions が書く
-    const extensions = listExtensionOptions(ctx.posts);
-    for (const { extension } of extensions) {
+    const chips = document.createElement('div');
+    chips.className = 'review-chip-list';
+    const buildChip = (onChange: (checked: boolean) => void) => {
       const label = document.createElement('label');
       label.className = 'review-chip';
       const box = document.createElement('input');
       box.type = 'checkbox';
       box.addEventListener('change', () => {
-        if (box.checked) ctx.selection.extensions.add(extension);
-        else ctx.selection.extensions.delete(extension);
+        onChange(box.checked);
         this.onSelectionChanged();
       });
-      label.appendChild(box);
-      label.appendChild(document.createElement('span'));
+      const text = document.createElement('span');
+      label.append(box, text);
+      return { label, box, text };
+    };
+    const body = buildChip((checked) => {
+      ctx.selection.includeBody = checked;
+    });
+    body.box.id = 'review-body';
+    body.text.id = 'review-body-label';
+    const cover = buildChip((checked) => {
+      ctx.selection.includeCover = checked;
+    });
+    cover.box.id = 'review-cover';
+    cover.text.id = 'review-cover-label';
+
+    const list = document.createElement('div');
+    list.id = 'review-extension-list';
+    // 項目は全投稿の拡張子から決まり、選択では増減しない。件数と可否は renderContentOptions が書く
+    const extensions = listExtensionOptions(ctx.posts);
+    for (const { extension } of extensions) {
+      const { label } = buildChip((checked) => {
+        if (checked) ctx.selection.extensions.add(extension);
+        else ctx.selection.extensions.delete(extension);
+      });
       list.appendChild(label);
     }
-    if (extensions.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'progress-text';
-      empty.textContent = '添付を持つ投稿がありません';
-      list.appendChild(empty);
-    }
-    section.appendChild(list);
+    chips.append(body.label, cover.label, list);
+    if (extensions.length > 0) return [headingRow, chips];
 
-    return section;
+    const empty = document.createElement('p');
+    empty.className = 'progress-text';
+    empty.textContent = '添付を持つ投稿がありません';
+    return [headingRow, chips, empty];
   }
 
   /** 投稿選択に応じて内容オプションの件数・checked・disabled を更新する。 */
@@ -1299,21 +1275,16 @@ export class OverlayController {
       const box = label.querySelector('input');
       const text = label.querySelector('span');
       if (!box || !text) continue;
-      label.classList.toggle('is-disabled', fileCount === 0);
       box.disabled = fileCount === 0;
       box.checked = fileCount > 0 && ctx.selection.extensions.has(extension);
-      text.textContent = ` ${extension === '' ? NO_EXTENSION_LABEL : extension} (${fileCount})`;
+      text.textContent = `${extension === '' ? NO_EXTENSION_LABEL : extension} (${fileCount})`;
     }
   }
 
   /** 投稿の検索・一括操作・一覧を組み立てる */
-  private buildPostSection(ctx: ReviewContext): HTMLElement {
-    const section = document.createElement('section');
-    section.className = 'review-section review-post-section';
-
-    const heading = document.createElement('h3');
-    heading.textContent = '投稿';
-    section.appendChild(heading);
+  private buildPostSection(ctx: ReviewContext): HTMLElement[] {
+    const filter = document.createElement('div');
+    filter.className = 'review-filter';
 
     const search = document.createElement('input');
     search.type = 'search';
@@ -1324,12 +1295,13 @@ export class OverlayController {
       ctx.query = search.value;
       this.renderPostList();
     });
-    section.appendChild(search);
+    filter.appendChild(search);
 
     const dateRow = document.createElement('div');
     dateRow.className = 'review-date-filter';
     const dateField = document.createElement('select');
     dateField.id = 'review-date-field';
+    dateField.setAttribute('aria-label', '絞り込みに使う日付');
     for (const [value, label] of [
       ['updated', '更新日'],
       ['published', '公開日'],
@@ -1349,23 +1321,24 @@ export class OverlayController {
     from.type = 'date';
     from.id = 'review-date-from';
     from.title = 'この日以降 (含む)';
+    from.setAttribute('aria-label', '開始日');
     from.addEventListener('change', () => {
       ctx.dateFrom = from.value;
       this.renderPostList();
     });
-    dateRow.appendChild(document.createTextNode(' 開始 '));
     dateRow.appendChild(from);
     const to = document.createElement('input');
     to.type = 'date';
     to.id = 'review-date-to';
     to.title = 'この日以前 (含む)。開始日と同じ日にすると 1 日指定';
+    to.setAttribute('aria-label', '終了日');
     to.addEventListener('change', () => {
       ctx.dateTo = to.value;
       this.renderPostList();
     });
-    dateRow.appendChild(document.createTextNode(' 終了 '));
+    dateRow.appendChild(document.createTextNode('〜'));
     dateRow.appendChild(to);
-    section.appendChild(dateRow);
+    filter.appendChild(dateRow);
 
     const actions = document.createElement('div');
     actions.className = 'review-actions';
@@ -1401,19 +1374,17 @@ export class OverlayController {
     });
     selectOnlyMatched.id = 'review-select-only-matched';
     actions.appendChild(selectOnlyMatched);
-    section.appendChild(actions);
 
-    const range = document.createElement('p');
-    range.className = 'progress-text';
+    const range = document.createElement('h3');
     range.id = 'review-range';
-    section.appendChild(range);
+    const bar = document.createElement('div');
+    bar.className = 'review-bar';
+    bar.append(range, actions);
 
     const list = document.createElement('ul');
     list.className = 'review-post-list';
     list.id = 'review-list';
-    section.appendChild(list);
-
-    return section;
+    return [filter, bar, list];
   }
 
   private filteredReviewPosts(ctx: ReviewContext): PostSummary[] {
@@ -1437,7 +1408,7 @@ export class OverlayController {
   /**
    * 絞り込みに一致した投稿の行をすべて並べる。CSS のスクロール領域内に収める。
    *
-   * 行の要素は使い回す。作り直すと、開いた「ファイル構成を表示」が絞り込みのたびに閉じる。
+   * 行の要素は使い回す。作り直すと、開いた「ファイル一覧」が絞り込みのたびに閉じる。
    */
   private renderPostList() {
     const ctx = this.review;
@@ -1453,13 +1424,13 @@ export class OverlayController {
       return row.item;
     });
     list.replaceChildren(...rows);
-    if (range) range.textContent = describeRenderedRange(matched.length, matched.length);
 
     const hasQuery = ctx.query.trim() !== '' || ctx.dateFrom !== '' || ctx.dateTo !== '';
+    if (range) range.textContent = describeMatchedCount(matched.length, ctx.posts.length, hasQuery);
     for (const id of ['review-select-matched', 'review-clear-matched', 'review-select-only-matched']) {
-      const button = this.shadowRoot.getElementById(id) as HTMLButtonElement | null;
+      const button = this.shadowRoot.getElementById(id);
       // 検索語が無いときは「検索結果」が全件と同義になり、全選択 / 全解除と区別が付かない
-      if (button) button.disabled = !hasQuery;
+      if (button) button.hidden = !hasQuery;
     }
   }
 
@@ -1498,12 +1469,25 @@ export class OverlayController {
     label.appendChild(title);
     const meta = document.createElement('span');
     meta.className = 'review-post-meta';
+    const saved = document.createElement('span');
+    saved.className = 'review-saved';
+    saved.textContent = '前回保存済み';
+    const published = post.publishedDatetime?.slice(0, 10);
+    const updated = post.updatedDatetime?.slice(0, 10);
+    const facts = [
+      ...(published ? [`公開 ${published}`] : []),
+      ...(updated && updated !== published ? [`更新 ${updated}`] : []),
+      `添付 ${post.files.length} 件`,
+      ...(post.cover ? ['カバーあり'] : []),
+      `#${post.postId}`,
+    ];
+    meta.append(saved, facts.join('・'));
     label.appendChild(meta);
     item.appendChild(label);
 
     const details = document.createElement('details');
     const summary = document.createElement('summary');
-    summary.textContent = 'ファイル構成を表示';
+    summary.textContent = 'ファイル一覧';
     details.appendChild(summary);
     const files = document.createElement('ul');
     const body = document.createElement('li');
@@ -1521,21 +1505,18 @@ export class OverlayController {
     files.appendChild(metadata);
     details.appendChild(files);
     item.appendChild(details);
-    return { item, box, meta };
+    return { item, box, saved };
   }
 
   /** 投稿の行のチェック、可否、前回保存済みの表示を、現在の選択に合わせる */
-  private refreshPostRow(ctx: ReviewContext, post: PostSummary, { item, box, meta }: PostRow) {
+  private refreshPostRow(ctx: ReviewContext, post: PostSummary, { item, box, saved: savedMark }: PostRow) {
     const available = hasSelectedContent(post, ctx.selection);
     const saved = ctx.isSaved(post, ctx.result.listedRevisions.get(post.postId) ?? null, ctx.selection);
     item.classList.toggle('is-disabled', !available);
     item.classList.toggle('is-saved', saved);
     box.disabled = !available;
     box.checked = available && ctx.selection.postIds.has(post.postId);
-    const savedText = saved ? '前回保存済み / ' : '';
-    const published = post.publishedDatetime ? ` / 公開 ${post.publishedDatetime.slice(0, 10)}` : '';
-    const updated = post.updatedDatetime ? ` / 更新 ${post.updatedDatetime.slice(0, 10)}` : '';
-    meta.textContent = `${savedText}#${post.postId} / 添付 ${post.files.length} 件${post.cover ? ' / カバーあり' : ''}${published}${updated}`;
+    savedMark.hidden = !saved;
   }
 
   private buildAssetDetail(
@@ -1612,6 +1593,10 @@ export class OverlayController {
     if (countsEl) countsEl.textContent = describeSelectionCounts(counts);
     const sizeEl = this.shadowRoot.getElementById('review-size');
     if (sizeEl) sizeEl.textContent = describeSizeEstimate(counts);
+    const confirmBtn = this.shadowRoot.getElementById('review-confirm');
+    if (confirmBtn) {
+      confirmBtn.textContent = counts.postCount > 0 ? `ダウンロード (${counts.postCount} 件)` : 'ダウンロード';
+    }
     publishTestState({
       'selected-post-count': String(counts.postCount),
       'selected-body-count': String(counts.bodyCount),
@@ -1683,31 +1668,28 @@ export class OverlayController {
 
   private renderDownloading() {
     if (!this.panelEl) return;
-    this.frame.showScreen('other');
+    const body = this.openScreen(this.panelEl, 'other', 'ダウンロード中', false);
 
-    const h2 = document.createElement('h2');
-    h2.textContent = 'ダウンロード中...';
-    this.panelEl.appendChild(h2);
-
-    const progressSection = document.createElement('div');
-    progressSection.className = 'progress-section';
-
-    const track = document.createElement('div');
-    track.className = 'progress-bar-track';
-    const fill = document.createElement('div');
-    fill.className = 'progress-bar-fill';
-    fill.id = 'dl-progress-fill';
-    track.appendChild(fill);
-    progressSection.appendChild(track);
-
+    const head = document.createElement('div');
+    head.className = 'progress-head';
+    const percent = document.createElement('p');
+    percent.className = 'progress-value';
+    percent.id = 'dl-percent';
+    percent.textContent = '0%';
     const remain = document.createElement('p');
-    remain.className = 'remain-time';
+    remain.className = 'progress-text';
     remain.id = 'dl-remain';
     remain.textContent = '残りおよそ -:--';
-    progressSection.appendChild(remain);
+    head.append(percent, remain);
+    const current = document.createElement('p');
+    current.className = 'progress-text progress-current';
+    current.id = 'dl-current';
+    body.append(head, buildProgressBar('dl-progress-fill').track, current);
 
-    this.panelEl.appendChild(progressSection);
-
+    const logDetails = document.createElement('details');
+    logDetails.className = 'log-details';
+    const logSummary = document.createElement('summary');
+    logSummary.textContent = 'ログ';
     // textarea は追記のたびに全文を書き戻すので、行の要素を足していく
     const logArea = document.createElement('div');
     logArea.className = 'log-area';
@@ -1719,10 +1701,13 @@ export class OverlayController {
       e.preventDefault();
       window.getSelection()?.selectAllChildren(logArea);
     });
-    this.panelEl.appendChild(logArea);
+    // 閉じている間は末尾へ送れないので、開いたときに合わせる
+    logDetails.addEventListener('toggle', () => {
+      logArea.scrollTop = logArea.scrollHeight;
+    });
+    logDetails.append(logSummary, logArea);
+    body.appendChild(logDetails);
 
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
     const stopBtn = document.createElement('button');
     stopBtn.className = 'btn-secondary';
     stopBtn.textContent = 'ここまでで終了';
@@ -1733,31 +1718,30 @@ export class OverlayController {
       stopBtn.disabled = true;
       this.downloadAbort?.abort();
     });
-    btnRow.appendChild(stopBtn);
-    this.panelEl.appendChild(btnRow);
+    this.appendFooter(this.panelEl, stopBtn);
   }
 
-  private renderComplete(message: string) {
+  private renderComplete(message: string, failed: boolean) {
     if (!this.panelEl) return;
-    this.frame.showScreen('other');
+    const body = this.openScreen(this.panelEl, 'other', failed ? 'エラー' : '完了', false);
 
-    const h2 = document.createElement('h2');
-    h2.textContent = '完了';
-    this.panelEl.appendChild(h2);
+    const tone = failed ? 'error' : completeTone(message);
+    const result = document.createElement('div');
+    result.className = `result is-${tone}`;
+    const text = document.createElement('p');
+    text.className = 'result-text';
+    const [headline] = message.split('\n', 1);
+    const strong = document.createElement('strong');
+    strong.textContent = headline;
+    text.append(strong, message.slice(headline.length));
+    result.append(createIcon(tone === 'success' ? 'success' : 'caution'), text);
+    body.appendChild(result);
 
-    const result = document.createElement('p');
-    result.className = 'result-text';
-    result.textContent = message;
-    this.panelEl.appendChild(result);
-
-    const btnRow = document.createElement('div');
-    btnRow.className = 'btn-row';
     const closeBtn = document.createElement('button');
     closeBtn.className = 'btn-primary';
     closeBtn.textContent = '閉じる';
     closeBtn.addEventListener('click', () => this.hidePanel());
-    btnRow.appendChild(closeBtn);
-    this.panelEl.appendChild(btnRow);
+    this.appendFooter(this.panelEl, closeBtn);
   }
 
   /**
@@ -1766,11 +1750,11 @@ export class OverlayController {
    * 収集結果も併せて捨てる。完了画面が使う値は呼び出し側で既に取り出してあり、保持し続けると
    * 大きいクリエイターでは投稿・アセット・導出結果を抱えたまま画面を閉じるまで解放されない。
    */
-  private finish(message: string) {
+  private finish(message: string, failed = false) {
     this.releaseUnloadGuard();
     this.discardReview();
     this.setState('complete');
-    this.renderComplete(message);
+    this.renderComplete(message, failed);
   }
 
   private async startCollecting(settings: CollectorSettings, includePreviouslySaved = false) {
@@ -1824,7 +1808,12 @@ export class OverlayController {
           // 塗り替えないよう、呼び出しごとに現行かを見る
           if (!this.isCurrentCollect(signal)) return;
           const el = this.shadowRoot.getElementById('collect-progress');
-          if (el) el.textContent = `投稿情報を収集中... (${current}/${estimate})`;
+          if (el) el.textContent = `${current} / 約 ${estimate} 件`;
+          const fill = this.shadowRoot.getElementById('collect-progress-fill');
+          if (fill && estimate > 0) {
+            fill.classList.remove('is-waiting');
+            fill.style.width = `${Math.min(100, (current / estimate) * 100)}%`;
+          }
         },
         signal,
         historyForCollect(history, creatorId),
@@ -1902,7 +1891,7 @@ export class OverlayController {
         // 上の判定で弾かれてここには来ない。到達したなら契約違反なので素直にエラーを出す
         console.error('収集エラー (中断中の契約違反):', e);
         publishTestState({ error: '1' });
-        this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`);
+        this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`, true);
         return;
       }
       if (isUnsupportedResponseError(e)) {
@@ -1910,12 +1899,12 @@ export class OverlayController {
         // review へ進まないので保存先も確保せず、ZIP も空ファイルも残らない
         console.error('収集を中断しました (未対応のレスポンス形式):', e);
         publishTestState({ 'unsupported-response': '1' });
-        this.finish(UNSUPPORTED_RESPONSE_HEADLINE);
+        this.finish(UNSUPPORTED_RESPONSE_HEADLINE, true);
         return;
       }
       console.error('収集エラー:', e);
       publishTestState({ error: '1' });
-      this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`);
+      this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`, true);
     } finally {
       run.end('aborted');
       // 無条件に null 化すると、旧実行が遅れて解決した際に新実行の controller を消してしまう
@@ -1987,6 +1976,8 @@ export class OverlayController {
           if (this.downloadRunId !== runId) return;
           const fill = this.shadowRoot.getElementById('dl-progress-fill');
           if (fill) fill.style.width = `${percent}%`;
+          const text = this.shadowRoot.getElementById('dl-percent');
+          if (text) text.textContent = `${Math.floor(percent)}%`;
         },
         onLog: (message) => {
           if (this.downloadRunId !== runId) return;
@@ -1994,6 +1985,8 @@ export class OverlayController {
           if (logArea) {
             const line = document.createElement('div');
             line.textContent = formatDownloadLog(message);
+            const current = this.shadowRoot.getElementById('dl-current');
+            if (current) current.textContent = line.textContent;
             logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }
@@ -2057,7 +2050,7 @@ export class OverlayController {
         console.error('ダウンロードエラー:', e);
       }
       publishTestState({ error: '1' });
-      this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`);
+      this.finish(`エラーが発生しました: ${e instanceof Error ? e.message : String(e)}`, true);
     } finally {
       // 例外で終わった場合。例外の種類は ZipTrace が残している
       run.end('failed');

@@ -229,6 +229,6 @@ export function describeSizeEstimate(counts: SelectionCounts): string {
   return `既知分 ${formatByteSize(counts.knownSizeBytes)}、サイズ不明 ${counts.unknownSizeCount} 件 (合計は不明)`;
 }
 
-export function describeRenderedRange(matchedCount: number, renderedCount: number): string {
-  return `${renderedCount} / ${matchedCount} 件を表示`;
+export function describeMatchedCount(matchedCount: number, totalCount: number, isFiltered: boolean): string {
+  return isFiltered ? `投稿 ${totalCount} 件中 ${matchedCount} 件を表示` : `投稿 ${totalCount} 件`;
 }

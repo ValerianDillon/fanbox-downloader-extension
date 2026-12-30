@@ -38,8 +38,8 @@ test('ページを読み直さずに投稿へ移ると、その投稿だけを�
   const session = await launchAndStartCollecting(JSON_RESPONSES, 'navigation');
   const { page, overlay, unexpectedRequests } = session;
   const fab = page.locator('#fanbox-downloader-ext-fab button');
-  const target = overlay.locator('h2 + p');
-  const limit = overlay.getByText('取得件数上限:');
+  const target = overlay.locator('.panel-target');
+  const limit = overlay.getByText('取得件数上限');
 
   try {
     await expect
@@ -122,6 +122,7 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     await move(page, 'pushState', '/');
     await expect(fab).toHaveCount(0);
     await expect(list).toContainText(`#${POST_A_STUB.id}`);
+    await overlay.getByRole('button', { name: '投稿情報のエクスポート' }).click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       overlay.getByRole('button', { name: '投稿情報をエクスポート' }).click(),
@@ -132,7 +133,7 @@ test('収集を始めた後に移動しても、始めたときの対象を集�
     // 収集を始める前の設定画面は閉じる
     await move(page, 'pushState', `/@${CREATOR_ID}`);
     await fab.click();
-    await expect(overlay.locator('h2 + p')).toHaveText(`@${CREATOR_ID} の全投稿を収集`);
+    await expect(overlay.locator('.panel-target')).toHaveText(`@${CREATOR_ID} の全投稿を収集`);
     await move(page, 'pushState', '/');
     await expect(overlay.locator('h2')).toHaveCount(0);
 

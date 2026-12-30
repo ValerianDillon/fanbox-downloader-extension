@@ -482,7 +482,7 @@ test('検索結果の選択は足し、「検索結果だけを選択」は置�
     const row = (title: string) => overlay.locator('.review-post-list > li', { hasText: title });
     const checkbox = (title: string) => row(title).locator('input[type="checkbox"]');
 
-    await expect(selectOnlyMatched).toBeDisabled();
+    await expect(selectOnlyMatched).toBeHidden();
 
     // 足す操作は、一致しない投稿の選択を残す
     await checkbox('バナナ').uncheck();

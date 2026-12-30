@@ -186,6 +186,11 @@ export async function launchAndStartCollecting(
   }
 }
 
+/** 設定画面の「詳細設定と診断ログ」を開く。設定画面を開くたびに閉じた状態へ戻る */
+export async function openAdvancedSettings(overlay: Locator): Promise<void> {
+  await overlay.locator('.settings-advanced > summary').click();
+}
+
 async function startCollecting(
   context: BrowserContext,
   userDataDir: string,
@@ -282,6 +287,7 @@ async function startCollecting(
   await fab.locator('button').click();
 
   const overlay = page.locator('#fanbox-downloader-ext-overlay');
+  await openAdvancedSettings(overlay);
   // renderSettings(): 1つ目の number input が取得件数上限、2つ目が API 間隔(ms)
   const intervalInput = overlay.locator('.setting-row input[type="number"]').nth(1);
   await intervalInput.fill(String(options.apiIntervalMs ?? 50));

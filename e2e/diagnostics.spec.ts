@@ -19,7 +19,7 @@ import {
   TAGS_RESPONSE,
   TAGS_URL,
 } from './fixtures';
-import { closeSession, confirmReview, launchAndStartCollecting, readTestState } from './harness';
+import { closeSession, confirmReview, launchAndStartCollecting, openAdvancedSettings, readTestState } from './harness';
 
 /** Issue #78: 設定画面でのオン、記録、書き出し、消去、オフを、service worker と storage を通して確かめる */
 
@@ -47,6 +47,7 @@ type Exported = {
 async function openPanel(page: Page): Promise<void> {
   await page.goto(CREATOR_PAGE_URL);
   await page.locator('#fanbox-downloader-ext-fab button').click();
+  await openAdvancedSettings(page.locator('#fanbox-downloader-ext-overlay'));
 }
 
 test('診断ログをオンにすると収集と ZIP の記録が残り、書き出して消せる (Issue #78)', async () => {
@@ -173,6 +174,7 @@ test('診断ログをオンにすると収集と ZIP の記録が残り、書き
       }) as typeof area.get;
     });
     await page.locator('#fanbox-downloader-ext-fab button').click();
+    await openAdvancedSettings(overlay);
     await expect(overlay.locator('#diagnostics .review-error')).toContainText('get failed');
     await expect(checkbox).toBeChecked({ indeterminate: true });
     await expect(checkbox).toBeDisabled();

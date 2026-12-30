@@ -4,7 +4,7 @@ import {
   countContentAvailability,
   countSelection,
   createInitialSelection,
-  describeRenderedRange,
+  describeMatchedCount,
   describeSelectionCounts,
   describeSizeEstimate,
   effectivePostIds,
@@ -244,7 +244,7 @@ describe('表示文言', () => {
     ).toBe('サイズ不明 2 件 (画像とカバーは API にサイズ情報なし)');
   });
 
-  test('件数と描画範囲を表示する', () => {
+  test('件数と、絞り込みに一致した件数を表示する', () => {
     expect(
       describeSelectionCounts({
         postCount: 3,
@@ -255,7 +255,8 @@ describe('表示文言', () => {
         unknownSizeCount: 0,
       }),
     ).toBe('投稿 3 件、本文 2 件、添付 5 件、カバー 2 件');
-    expect(describeRenderedRange(37, 37)).toBe('37 / 37 件を表示');
+    expect(describeMatchedCount(37, 37, false)).toBe('投稿 37 件');
+    expect(describeMatchedCount(8, 37, true)).toBe('投稿 37 件中 8 件を表示');
   });
 });
 

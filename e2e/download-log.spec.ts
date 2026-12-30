@@ -44,6 +44,7 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
   try {
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await confirmReview(session);
+    await overlay.locator('.log-details > summary').click();
 
     const log = overlay.locator('#dl-log');
     const lines = log.locator('> div');

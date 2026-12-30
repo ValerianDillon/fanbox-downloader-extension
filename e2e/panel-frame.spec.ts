@@ -14,7 +14,7 @@ import {
   TAGS_RESPONSE,
   TAGS_URL,
 } from './fixtures';
-import { closeSession, launchAndStartCollecting, readTestState } from './harness';
+import { closeSession, launchAndStartCollecting, openAdvancedSettings, readTestState } from './harness';
 
 /** Issue #77: パネルの移動とサイズ変更。pointer capture と配置は実ブラウザでしか確かめられない */
 
@@ -85,20 +85,22 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     expectBox(await boxOf(frame), reviewBox);
     const listAfter = await boxOf(list);
     expect(listAfter.height).toBeGreaterThan(listBefore.height + 50);
-    // 大きさを決めていないときの上限 (320px) を超えて広がる
     await page.setViewportSize({ width: 1200, height: 1200 });
     await drag(page, [600, 849], [600, 1149]);
     expect((await boxOf(list)).height).toBeGreaterThan(330);
     await drag(page, [600, 1149], [600, 849]);
     await page.setViewportSize({ width: 1200, height: 900 });
 
-    // 投稿が多いときも、高さを決めていないときより一覧を低くしない
+    // 投稿が多いときも、低くしたパネルで一覧をつぶさない
     await list.evaluate((el) => {
       const row = el.firstElementChild;
       for (let i = 0; row && i < 30; i++) el.appendChild(row.cloneNode(true));
     });
     await drag(page, [600, 849], [600, 749]);
-    expectBox(await boxOf(list), { height: 322 });
+    expect((await boxOf(list)).height).toBeGreaterThanOrEqual(279);
+    // 一覧が長くても、確定ボタンはスクロールせずに押せる
+    const [panel, confirm] = [await boxOf(frame), await boxOf(overlay.locator('#review-confirm'))];
+    expect(confirm.y + confirm.height).toBeLessThanOrEqual(panel.y + panel.height);
     await page.setViewportSize({ width: 1200, height: 1200 });
     await drag(page, [600, 749], [600, 1149]);
     expect((await boxOf(list)).height).toBeGreaterThan(500);
@@ -110,8 +112,8 @@ test('パネルを動かして大きさを変えられ、次に開いたとき�
     await expect.poll(async () => (await boxOf(frame)).height).toBe(400);
     expectBox(await boxOf(frame), { x: 0, y: 0, width: 500, height: 400 });
     // 中身をスクロールしても、動かすための見出しは残る
-    await overlay.locator('.overlay-panel').evaluate((el) => el.scrollTo(0, el.scrollHeight));
-    expectBox(await boxOf(heading), { y: -12 });
+    await overlay.locator('.panel-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    expectBox(await boxOf(heading), { y: 0 });
     await page.setViewportSize({ width: 1200, height: 900 });
     await expect.poll(async () => (await boxOf(frame)).height).toBe(850);
     expectBox(await boxOf(frame), reviewBox);
@@ -209,11 +211,13 @@ test('設定画面の背景をクリックすると閉じる', async () => {
     const front = await page.evaluate(() => document.elementFromPoint(innerWidth - 52, innerHeight - 52)?.id);
     expect(front).toBe('fanbox-downloader-ext-overlay');
     // 低くしたパネルの中を Shift+Tab で戻っても、移った先は見出しに隠れない
-    await drag(page, [600, box.y + box.height - 1], [600, box.y + 239]);
+    await openAdvancedSettings(overlay);
+    const opened = await boxOf(overlay.locator('.overlay-frame'));
+    await drag(page, [600, opened.y + opened.height - 1], [600, opened.y + 239]);
     expectBox(await boxOf(overlay.locator('.overlay-frame')), { height: 240 });
     for (const width of [1200, 250]) {
       await page.setViewportSize({ width, height: 280 });
-      await overlay.getByRole('button', { name: '閉じる' }).focus();
+      await overlay.getByRole('button', { name: '投稿を収集' }).focus();
       for (let i = 0; i < 5; i++) {
         await page.keyboard.press('Shift+Tab');
         const heading = await boxOf(overlay.locator('h2'));
@@ -358,6 +362,7 @@ test('表示領域に収めるための補正は覚えず、ほかのタブの�
     expectBox(await boxOf(otherFrame), { width: 538 });
 
     // 幅を狭めて高さが増えた後に幅を戻しても、離した瞬間に縦へ動かない
+    await openAdvancedSettings(overlay);
     await drag(page, [340, 30], [340, 890]);
     const bottom = await boxOf(frame);
     await drag(page, [837, 700], [619, 700]);

@@ -16,6 +16,7 @@ import {
   buildReviewWarning,
   COMPLETE_HEADLINE,
   type CompleteMessageParams,
+  completeTone,
   describePickerFailure,
   isUnsupportedResponseError,
   joinHistoryErrors,
@@ -263,6 +264,18 @@ describe('Issue #18 / #14: 完了画面の分岐 (buildCompleteMessage)', () => 
     failedPageCount: 0,
     failedFileCount: 0,
   };
+
+  test('完了画面のアイコンは、欠けの無い保存と更新なしだけを成功にする', () => {
+    const tone = (params: Partial<CompleteMessageParams>) => completeTone(buildCompleteMessage({ ...base, ...params }));
+
+    expect(tone({})).toBe('success');
+    expect(tone({ historyError: 'storage が一杯です' })).toBe('success');
+    expect(tone({ addedPostCount: 0, skippedByHistoryCount: 5 })).toBe('success');
+    expect(tone({ failedFileCount: 1 })).toBe('caution');
+    expect(tone({ aborted: true })).toBe('caution');
+    expect(tone({ addedPostCount: 0 })).toBe('caution');
+    expect(tone({ stoppedReason: 'rate-limit-exhausted' })).toBe('caution');
+  });
 
   test('収集時の観測の記録に失敗したら完了画面に出す (保存した投稿が次回も「前回保存済み」にならない理由を伝えるため)', () => {
     const message = buildCompleteMessage({ ...base, historyError: '収集の記録に失敗' });
