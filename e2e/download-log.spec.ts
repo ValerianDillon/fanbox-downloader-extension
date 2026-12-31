@@ -80,6 +80,57 @@ test('ダウンロード中のログは行を足していき、全選択とコ�
   }
 });
 
+test('最後のカバーを待つ間は添付をすべて保存しても完了と表示しない', async () => {
+  const cover = Promise.withResolvers<void>();
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'pending-cover', {
+    routeOverride: async (_route, url) => {
+      if (url === POST_B_COVER_URL) await cover.promise;
+      return false;
+    },
+  });
+  const { overlay } = session;
+  try {
+    await expect(overlay.locator('#review-confirm')).toBeEnabled({ timeout: 30_000 });
+    await overlay.locator('#review-extension-list label').filter({ hasText: 'pdf' }).locator('input').uncheck();
+    await confirmReview(session);
+    await expect(overlay.locator('#dl-current')).toHaveText('取得: 001.png');
+    await expect(overlay.locator('#dl-percent')).toHaveText('60%');
+    await expect(overlay.locator('#dl-remain')).toHaveText(/^残りおよそ (?!00:00)\d+:\d{2}(:\d{2})?$/);
+  } finally {
+    cover.resolve();
+    await closeSession(session);
+  }
+});
+
+test('カバーの取得失敗は次の添付を待つ間も完了後も投稿名と一緒に読める', async () => {
+  const file = Promise.withResolvers<void>();
+  const session = await launchAndStartCollecting(JSON_RESPONSES, 'failed-cover', {
+    routeOverride: async (route, url) => {
+      if (url === POST_B_COVER_URL) {
+        await route.fulfill({ status: 404, body: '' });
+        return true;
+      }
+      if (url === POST_B_FILE_URL) await file.promise;
+      return false;
+    },
+  });
+  const { overlay } = session;
+  try {
+    await confirmReview(session);
+    await expect(overlay.locator('#dl-current')).toHaveText('ファイル 1/1: 002.pdf');
+    const failures = overlay.locator('#dl-failures');
+    await expect(failures).toBeInViewport();
+    await expect(failures).toContainText('取得失敗: 1 件');
+    await expect(failures).toContainText('バナナ [1002]/001.png');
+    file.resolve();
+    await expect(overlay.locator('.result')).toContainText('取得できなかったファイル: 1 件');
+    await expect(failures).toContainText('バナナ [1002]/001.png');
+  } finally {
+    file.resolve();
+    await closeSession(session);
+  }
+});
+
 test('添付を選ばないダウンロードでも、終えた投稿の数で割合が進む', async () => {
   const cover = Promise.withResolvers<void>();
   const session = await launchAndStartCollecting(JSON_RESPONSES, 'progress-without-files', {
