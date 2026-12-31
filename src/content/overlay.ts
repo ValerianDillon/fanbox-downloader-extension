@@ -1766,7 +1766,7 @@ export class OverlayController {
     this.appendFooter(this.panelEl, stopBtn);
   }
 
-  private renderComplete(message: string, failed: boolean) {
+  private renderComplete(message: string, failed: boolean, failures?: HTMLElement) {
     if (!this.panelEl) return;
     const body = this.openScreen(this.panelEl, 'other', failed ? 'エラー' : '完了', false);
 
@@ -1790,6 +1790,7 @@ export class OverlayController {
     }
     result.append(createIcon(tone === 'success' ? 'success' : 'caution'), text);
     body.appendChild(result);
+    if (failures) body.appendChild(failures);
 
     const closeBtn = document.createElement('button');
     closeBtn.className = 'btn-primary';
@@ -1804,11 +1805,11 @@ export class OverlayController {
    * 収集結果も併せて捨てる。完了画面が使う値は呼び出し側で既に取り出してあり、保持し続けると
    * 大きいクリエイターでは投稿・アセット・導出結果を抱えたまま画面を閉じるまで解放されない。
    */
-  private finish(message: string, failed = false) {
+  private finish(message: string, failed = false, failures?: HTMLElement) {
     this.releaseUnloadGuard();
     this.discardReview();
     this.setState('complete');
-    this.renderComplete(message, failed);
+    this.renderComplete(message, failed, failures);
   }
 
   private async startCollecting(settings: CollectorSettings, includePreviouslySaved = false) {
@@ -2026,7 +2027,24 @@ export class OverlayController {
       // コールバックは downloadZip の中から呼ばれるので、await の後の判定では間に合わない。
       // 旧実行の進捗が新実行の画面を塗り替えないよう、各呼び出しで現行かを見る
       let startedPosts = 0;
+      let failures: HTMLElement | undefined;
+      const paths = document.createElement('ul');
+      const count = document.createElement('strong');
       const downloadProgress: DownloadProgress = {
+        onFileFailure: (path) => {
+          if (this.downloadRunId !== runId) return;
+          if (!failures) {
+            failures = document.createElement('div');
+            failures.id = 'dl-failures';
+            failures.className = 'review-error';
+            failures.append(count, paths);
+            this.shadowRoot.getElementById('dl-post')?.before(failures);
+          }
+          const item = document.createElement('li');
+          item.textContent = path;
+          paths.prepend(item);
+          count.textContent = `取得失敗: ${paths.childElementCount} 件`;
+        },
         onProgress: (percent) => {
           if (this.downloadRunId !== runId) return;
           const fill = this.shadowRoot.getElementById('dl-progress-fill');
@@ -2045,13 +2063,7 @@ export class OverlayController {
             line.textContent = started ?? formatDownloadLog(message);
             if (post && started !== null) post.textContent = started;
             if (current) current.textContent = started === null ? line.textContent : '';
-            if (started !== null) {
-              // 共有層の進捗は添付の数だけで進むので、添付が無いときは終えた投稿の数で示す
-              if (prepared.json.fileCount === 0) {
-                downloadProgress.onProgress((startedPosts * 100) / prepared.json.postCount);
-              }
-              startedPosts++;
-            }
+            if (started !== null) startedPosts++;
             logArea.appendChild(line);
             logArea.scrollTop = logArea.scrollHeight;
           }
@@ -2101,6 +2113,8 @@ export class OverlayController {
           skippedByHistoryCount: ctx.result.skippedByHistoryPostIds.size,
           historyError,
         }),
+        false,
+        failures,
       );
     } catch (e) {
       if (this.downloadRunId !== runId || !this.isCurrentDownload(signal)) return;

@@ -1925,6 +1925,8 @@ export type PreflightResult = {
  * downloadZip のオプション
  */
 export type DownloadZipOptions = {
+  /** 取得が失敗に確定したときだけ、投稿ディレクトリ名を含む相対パスを同期で通知する。 */
+  onFileFailure?: (path: string) => void;
   /** 指定時は showSaveFilePicker を呼ばずこのハンドルに書き込む */
   handle?: FileSystemFileHandle;
   /** 中断用。投稿ループ / ファイルループの先頭で aborted を確認する */
@@ -2537,12 +2539,12 @@ export class DownloadHelper {
   /**
    * ZIPでダウンロード
    *
-   * progress / log / remainTime は同期コールバック限定である。戻り値型が void のため async 関数も
+   * progress / log / remainTime / onFileFailure は同期コールバック限定である。戻り値型が void のため async 関数も
    * 型上は渡せてしまうが、呼び出しを await しないので、返された Promise の rejection はこのメソッドの
    * catch (ストリームの abort) に到達せず、未処理 rejection のまま ZIP 生成が継続する。
    * 同期的に throw した場合は catch に入り、書き込み途中ならストリームを abort して再スローする。
    * @param input ダウンロード対象オブジェクト (`DownloadObject.project()` の出力)
-   * @param progress 進捗率出力関数 (同期)
+   * @param progress 投稿・カバー・添付を各 1 件と数えた進捗率 (同期)。全件処理後に ZIP を閉じると 100 になる。
    * @param log ログ出力関数 (同期)
    * @param remainTime 終了予測出力関数 (同期)
    * @param options ファイル取得処理 (必須)、書き込み先のハンドル、中断用の signal
@@ -2607,7 +2609,16 @@ export class DownloadHelper {
       };
 
       const startTime = Math.floor(Date.now() / 1000);
-      let count = 0;
+      const total = postPlans.length + assetResults.length;
+      let processed = 0;
+      const advance = () => {
+        processed++;
+        const elapsedSec = Math.max(1, Math.floor(Date.now() / 1000) - startTime);
+        const remaining = Math.ceil((elapsedSec * (total - processed)) / processed);
+        // ZIP を閉じる時間は処理件数から予測できない。
+        remainTime(processed === total ? '-:--' : formatRemain(remaining));
+        progress(Math.min(99, Math.floor((processed * 100) / total)));
+      };
       let writtenFileCount = 0;
       let failedFileCount = 0;
       let completedPostCount = 0;
@@ -2677,7 +2688,9 @@ export class DownloadHelper {
             recordAsset(`${postIndex}:cover`, 'failed');
             console.error(`${coverName}(${post.cover.url})のダウンロードに失敗、読み飛ばすよ`);
             log(`${coverName}のダウンロードに失敗`);
+            options.onFileFailure?.(`${plan.directory}/${coverName}`);
           }
+          advance();
         }
         // ファイル処理
         let fileCount = 0;
@@ -2702,12 +2715,9 @@ export class DownloadHelper {
             recordAsset(`${postIndex}:file:${fileIndex}`, 'failed');
             console.error(`${fileName}(${file.url})のダウンロードに失敗、読み飛ばすよ`);
             log(`${fileName}のダウンロードに失敗`);
+            options.onFileFailure?.(`${plan.directory}/${fileName}`);
           }
-          count++;
-          const elapsedSec = Math.max(1, Math.floor(Date.now() / 1000) - startTime);
-          const remain = Math.floor((elapsedSec * (downloadObj.fileCount - count)) / count);
-          remainTime(formatRemain(remain));
-          progress(((count * 100) / downloadObj.fileCount) | 0);
+          advance();
           // 利用側の先行取得は結果を引き渡すたびに次の要求を始めるので、この待ちが要求の頻度を抑える。
           // 後に取得が無い最後の対象だけは省く
           if (assetResultIndex.get(`${postIndex}:file:${fileIndex}`) !== assetResults.length - 1)
@@ -2715,15 +2725,18 @@ export class DownloadHelper {
         }
         // HTML + カバー + 添付すべてを打ち切りなく処理し終えた投稿のみ完了として数える
         completedPostCount++;
+        advance();
       }
+      await zip.close();
       if (!aborted) {
+        progress(100);
+        remainTime(formatRemain(0));
         if (failedFileCount > 0) {
           log(`完了 (${failedFileCount}件のダウンロードに失敗)`);
         } else {
           log('完了');
         }
       }
-      await zip.close();
       return {
         completedPostCount,
         totalPostCount: downloadObj.posts.length,

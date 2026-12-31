@@ -178,6 +178,7 @@ export async function fetchWithRetry(
 }
 
 export type DownloadProgress = {
+  onFileFailure?: (path: string) => void;
   onProgress: (percent: number) => void;
   onLog: (message: string) => void;
   onRemainTime: (time: string) => void;
@@ -444,6 +445,7 @@ export async function downloadAsZip(
   const fetchInOrder = createConcurrentFetchFile(downloadObj, directFetchFile, mediaConcurrency, signal);
   try {
     const zip = await helper.downloadZip(downloadObj, progress.onProgress, progress.onLog, progress.onRemainTime, {
+      onFileFailure: progress.onFileFailure,
       handle: trace ? trace.wrapHandle(handle) : handle,
       signal,
       fetchFile: trace

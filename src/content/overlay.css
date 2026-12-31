@@ -630,6 +630,16 @@ details[open] > summary::before {
   line-height: 18px;
 }
 
+#dl-failures ul {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.panel-body:has(#dl-post) #dl-failures ul {
+  max-height: 6em;
+  overflow-y: auto;
+}
+
 #review-warning,
 .review-error {
   padding: 8px 12px;

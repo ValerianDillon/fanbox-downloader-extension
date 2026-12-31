@@ -1093,17 +1093,34 @@ describe('保存できなかったときの保存先', () => {
     expect((error as Error).message).toBe(REMOVED_MESSAGE);
   });
 
+  test('保存先を閉じてから進捗が100%になる', async () => {
+    const { handle, state } = makeSaveFile();
+    const updates: [number, boolean][] = [];
+    await save(handle, undefined, {
+      ...noopProgress,
+      onProgress: (percent) => updates.push([percent, state.open]),
+    });
+    expect(updates).toEqual([
+      [50, true],
+      [99, true],
+      [100, false],
+    ]);
+  });
+
   test('中断しても ZIP を閉じられたら、途中までの ZIP を残す', async () => {
     const { handle, state } = makeSaveFile();
     const controller = new AbortController();
+    const percentages: number[] = [];
     const { zip } = await save(handle, controller.signal, {
       ...noopProgress,
+      onProgress: (percent) => percentages.push(percent),
       onLog: (message) => {
         if (message.startsWith('download ')) controller.abort();
       },
     });
 
     expect(zip.aborted).toBe(true);
+    expect(percentages).toEqual([]);
     expect(state.exists).toBe(true);
     expect(state.size).toBeGreaterThan(0);
   });
